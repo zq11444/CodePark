@@ -1,0 +1,61 @@
+/**
+ * 时间轴公路 · 节点配置
+ * ------------------------------------------------------------
+ * 改这个文件就能更新 3D 场景里的里程碑和停车区：
+ *   - date / title / description  会画在 3D 展板和底部询问卡片上
+ *   - status: 'published'         彩色展板 + 可打开预览
+ *   - status: 'coming_soon'       灰色半拉出施工展板 + 路锥，只能提示施工中
+ *   - previewImage                3D 展板首选网页截图（可选）；缺失/加载失败自动兜底绘制明亮卡片
+ *   - url                         弹窗 iframe 加载的地址
+ *   - x / z                       路侧停车框中心坐标（地面 180×180，边界 ±87.5）
+ *   - roadX / roadZ               该展位旁的柏油公路中心线坐标（停车框在公路外侧）
+ *
+ * 节点 1 指向本地博客：D:\CodePark\个人博客网站\home.html
+ * 浏览器不接受 Windows 绝对路径作为 URL，所以这里用等价的相对路径：
+ *   '../个人博客网站/home.html'（file:// 与本地服务器均可用）
+ * 想切回示例页时，把 url 改回 './projects/demo.html' 即可。
+ */
+
+/**
+ * 开屏地标的 3D 立体石雕文字。
+ * 支持任意英文大写字母 A-Z 与空格，例如 'CODEPARK' / 'MY BLOG'。
+ * 字母统一按大写排版（石雕惯例，且矢量兜底字形仅支持大写）。
+ */
+export const SITE_TITLE = 'CodePark';
+
+export const TIMELINE_NODES = [
+  {
+    date: '2026.11.26',
+    title: '个人博客',
+    description: '驶入停车区，按 E 或点击按钮访问我的个人博客网站',
+    url: '../个人博客网站/home.html',
+    // 放一张 800x500 左右的博客截图到 assets/blog-preview.png 即可自动显示在 3D 展板上；
+    // 文件缺失时展板会兜底画一张明亮清新的模拟博客卡片，不会黑屏。
+    previewImage: './assets/blog-preview.png',
+    status: 'published',
+    x: 12,
+    z: 38,
+    roadX: 4.0,
+    roadZ: 38
+  },
+  {
+    date: '2025.Q2',
+    title: 'Vue 进阶项目（筹备中）',
+    description: '下一个里程碑正在开发中，敬请期待',
+    status: 'coming_soon',
+    x: -28,
+    z: 55,
+    roadX: -42,
+    roadZ: 55
+  },
+  {
+    date: 'FUTURE',
+    title: '更多创意探索',
+    description: '时间轴还在继续延伸...',
+    status: 'coming_soon',
+    x: -60,
+    z: 76,
+    roadX: -66.5,
+    roadZ: 76
+  }
+];

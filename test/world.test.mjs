@@ -1,0 +1,396 @@
+// 世界几何运行时测试：用真实 Three.js 验证字体资源、矢量挤出、公路平滑性与停车框避让。
+import * as THREE from '../vendor/three.module.js';
+import { TIMELINE_NODES, SITE_TITLE } from '../projects.js';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const read = (name) => fs.readFileSync(path.join(__dirname, '..', name), 'utf8');
+globalThis.__THREE = THREE;
+
+let pass = 0, fail = 0;
+const lines = [];
+const check = (name, cond) => {
+  if (cond) { pass++; lines.push(`PASS  ${name}`); }
+  else { fail++; lines.push(`FAIL  ${name}`); }
+};
+
+// ---------- 1. 矢量兜底字形：真实 ExtrudeGeometry ----------
+const statueSrc = read('statues.js');
+(0, eval)('const THREE = globalThis.__THREE;\n' +
+  statueSrc.replace(/^import .*$/gm, '').replace(/^export /gm, '') +
+  '\nglobalThis.__glyphShapes = glyphShapes;');
+
+for (const ch of 'ABCDEFGHIJKLMNOPQRSTUVWXYZ') {
+  const geo = new THREE.ExtrudeGeometry(globalThis.__glyphShapes(ch, 0.3), {
+    depth: 0.46, bevelEnabled: true, bevelThickness: 0.045, bevelSize: 0.045,
+    bevelSegments: 2, curveSegments: 16, steps: 1
+  });
+  geo.computeBoundingBox();
+  const b = geo.boundingBox;
+  check(`${ch}: fallback extruded geometry valid`,
+    geo.attributes.position.count > 0 && Number.isFinite(b.min.x) && b.max.y > 0);
+}
+
+// ---------- 2. 本地 helvetiker_bold 字体资源 ----------
+const fontDir = path.join(__dirname, '..', 'vendor');
+const fontFiles = ['FontLoader.js', 'TextGeometry.js', 'helvetiker_bold.typeface.json'];
+for (const f of fontFiles) {
+  check(`vendor/${f} exists`, fs.existsSync(path.join(fontDir, f)) &&
+    fs.statSync(path.join(fontDir, f)).size > 100);
+}
+const fontJson = JSON.parse(read('vendor/helvetiker_bold.typeface.json'));
+check('font json has resolution + glyph table',
+  fontJson.resolution > 0 && fontJson.glyphs && Object.keys(fontJson.glyphs).length > 50);
+for (const ch of [...SITE_TITLE.toUpperCase()].filter((c) => c !== ' ')) {
+  const g = fontJson.glyphs[ch];
+  const ok = ch === ' '
+    ? !!g
+    : !!g && Number.isFinite(g.ha) && typeof g.o === 'string' && g.o.length > 0;
+  check(`font glyph ${ch === ' ' ? 'SPACE' : ch} usable`, ok);
+}
+
+// helvetiker 字体的 o 是 SVG 路径字符串，按 FontLoader 的规则解析成 Shape 命令
+function shapeFromGlyph(g, scale) {
+  const s = new THREE.Shape();
+  const path = String(g.o || '');
+  const re = /([mlqb])([^mlqb]*)/gi;
+  let m;
+  while ((m = re.exec(path))) {
+    const nums = [...m[2].matchAll(/[-+]?\d*\.?\d+/g)].map((n) => Number(n[0]));
+    if (m[1].toLowerCase() === 'm') s.moveTo(nums[0] * scale, nums[1] * scale);
+    else if (m[1].toLowerCase() === 'l') s.lineTo(nums[0] * scale, nums[1] * scale);
+    else if (m[1].toLowerCase() === 'q') {
+      s.quadraticCurveTo(nums[0] * scale, nums[1] * scale, nums[2] * scale, nums[3] * scale);
+    } else if (m[1].toLowerCase() === 'b') {
+      s.bezierCurveTo(nums[0] * scale, nums[1] * scale, nums[2] * scale, nums[3] * scale,
+        nums[4] * scale, nums[5] * scale);
+    }
+  }
+  return s;
+}
+for (const ch of 'DRIVELAND') {
+  const g = fontJson.glyphs[ch];
+  const shape = shapeFromGlyph(g, 6 / fontJson.resolution);
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: 0.46, bevelEnabled: true, bevelThickness: 0.045, bevelSize: 0.045,
+    bevelSegments: 2, curveSegments: 12, steps: 1
+  });
+  check(`font ${ch}: smooth bezier extrusion valid`, geo.attributes.position.count > 0);
+}
+
+// ---------- 3. 公路控制点与平滑采样 ----------
+const envSrc = read('env.js');
+const i = envSrc.indexOf('const ctrl = [');
+const j = envSrc.indexOf('].map((p)', i);
+if (i < 0 || j < 0) throw new Error('missing road control points in env.js');
+const ctrlCode = envSrc.slice(i, j + 1);
+const [a, b, c] = TIMELINE_NODES;
+(0, eval)(
+  'const THREE = globalThis.__THREE;\n' +
+  `const startRound = { x: 0, z: 0 };\n` +
+  `const endRound = { x: ${c.roadX - 7.5}, z: ${c.roadZ + 8} };\n` +
+  `const a = ${JSON.stringify(a)}, b = ${JSON.stringify(b)}, c = ${JSON.stringify(c)};\n` +
+  ctrlCode + '\nglobalThis.__ctrl = ctrl;'
+);
+// env.js 真实代码在截取末尾做了 .map(p => new THREE.Vector3(...))，测试需保持一致
+const curvePoints = globalThis.__ctrl.map((p) => new THREE.Vector3(p.x, 0, p.z));
+const curve = new THREE.CatmullRomCurve3(curvePoints, false, 'chordal');
+const samples = curve.getSpacedPoints(160);
+
+function rectDist(px, pz, cx, cz, hw, hd) {
+  const dx = Math.max(Math.abs(px - cx) - hw, 0);
+  const dz = Math.max(Math.abs(pz - cz) - hd, 0);
+  return Math.hypot(dx, dz);
+}
+for (const node of TIMELINE_NODES) {
+  let min = Infinity;
+  for (const p of samples) min = Math.min(min, rectDist(p.x, p.z, node.x, node.z, 3.6, 3.0));
+  check(`${node.title}: road edge clears parking bay`, min > 1.72 + 0.5);
+}
+
+// 等弧长采样：相邻采样点间距应基本一致，不能有的地方密有的地方疏
+const gaps = [];
+for (let k = 1; k < samples.length; k++) gaps.push(samples[k].distanceTo(samples[k - 1]));
+const avgGap = gaps.reduce((s, v) => s + v, 0) / gaps.length;
+const maxGapRatio = Math.max(...gaps) / Math.min(...gaps);
+check('getSpacedPoints sampling is arc-length uniform', maxGapRatio < 1.25);
+
+// 无急转死弯：相邻切向量夹角应很小（< 18°），否则 ribbon 内外边线自交产生褶皱
+let maxTurn = 0;
+for (let k = 2; k < samples.length - 1; k++) {
+  const t1 = new THREE.Vector3().subVectors(samples[k], samples[k - 1]).normalize();
+  const t2 = new THREE.Vector3().subVectors(samples[k + 1], samples[k]).normalize();
+  maxTurn = Math.max(maxTurn, Math.acos(Math.min(1, Math.max(-1, t1.dot(t2)))) * 180 / Math.PI);
+}
+check(`no sharp turns (max ${maxTurn.toFixed(1)}deg)`, maxTurn < 32);
+
+// ribbon 等弧长采样 + 中心差分法线，转角分布在多个采样点上，内外边线不交叉
+check('road ribbon uses arc-length sampling with central-difference normals',
+  /getSpacedPoints\(160\)/.test(envSrc) && /Math\.max\(0, i - 1\)/.test(envSrc));
+
+// 环岛端点与曲线首尾重合，不存在断头路
+const p0 = samples[0];
+const p1 = samples[samples.length - 1];
+check('road starts at START roundabout', Math.hypot(p0.x, p0.z) < 0.01);
+check('road ends at far roundabout',
+  Math.hypot(p1.x - (c.roadX - 7.5), p1.z - (c.roadZ + 8)) < 0.01);
+
+// 中心虚线从索引 14 才开始，必须远离 START 文字（环岛半径 6.2）
+const dashStart = /for \(let i = (\d+); i < \d+; i \+= 7\)/.exec(envSrc);
+const dashIdx = dashStart ? Number(dashStart[1]) : 0;
+let arcToDash = 0;
+for (let k = 1; k <= dashIdx; k++) arcToDash += samples[k].distanceTo(samples[k - 1]);
+check('center dashes stay outside START roundabout', dashIdx >= 10 && arcToDash > 6.2);
+
+// ---------- 4. 展板屏幕朝向与材质（静态源码校验） ----------
+const showSrc = read('showcase.js');
+check('screen uses MeshBasicMaterial', /new THREE\.MeshBasicMaterial\(\{[\s\S]{0,240}map: makeScreenTexture/.test(showSrc));
+check('screen is tone-mapped off (always bright)', /toneMapped: false/.test(showSrc));
+check('screen has no counter-rotating Y flip',
+  !/screen\.rotation\.y\s*=\s*Math\.PI/.test(showSrc));
+check('group faces oncoming car', /group\.rotation\.y = Math\.PI/.test(showSrc));
+check('previewImage fallback present', /node\.previewImage/.test(showSrc) && /makeBlogCardTexture/.test(showSrc));
+check('maintenance page is white', /makeMaintenanceTexture[\s\S]{0,200}#ffffff/.test(showSrc));
+check('3D A-frame sign is completely removed',
+  !/makeAFrame/.test(showSrc) && !/\[ESC\]/.test(showSrc));
+check('board registers one full-width static AABB from real world bounds',
+  /ctx\.registerStaticBox\(/.test(showSrc) &&
+  /new THREE\.Box3\(\)\.setFromObject\(group\)/.test(showSrc) &&
+  /group\.updateMatrixWorld\(true\)/.test(showSrc));
+check('no per-post circle collision remains on showcases',
+  !/registerStaticPedestal/.test(showSrc));
+check('both published and coming-soon boards get the static AABB',
+  /published \? 'showcase' : 'showcase_soon'/.test(showSrc));
+const mainSrc = read('main.js');
+check('main.js injects and resolves static board AABBs',
+  /registerStaticPedestal, registerStaticBox, makeContactShadow/.test(mainSrc) &&
+  /resolveCarStaticBoxes\(\);/.test(mainSrc) && /resolveBlockStaticBoxes\(\);/.test(mainSrc));
+
+// ---------- 5. 石雕字母：3.2 高 / 0.85 厚的强制尺寸锁定 ----------
+function fnSrc(name) {
+  const m = new RegExp(`\\bfunction\\s+${name}\\s*\\(`).exec(statueSrc);
+  if (!m) throw new Error(`missing function: ${name}`);
+  const b = statueSrc.indexOf('{', m.index);
+  let depth = 0, inStr = null, lineC = false, blockC = false;
+  for (let i = b; i < statueSrc.length; i++) {
+    const c = statueSrc[i], n = statueSrc[i + 1];
+    if (lineC) { if (c === '\n') lineC = false; continue; }
+    if (blockC) { if (c === '*' && n === '/') { blockC = false; i++; } continue; }
+    if (inStr) { if (c === '\\') { i++; continue; } if (c === inStr) inStr = null; continue; }
+    if (c === '/' && n === '/') { lineC = true; i++; continue; }
+    if (c === '/' && n === '*') { blockC = true; i++; continue; }
+    if (c === '"' || c === "'" || c === '`') { inStr = c; continue; }
+    if (c === '{') depth++;
+    else if (c === '}') { depth--; if (depth === 0) return statueSrc.slice(m.index, i + 1); }
+  }
+  throw new Error(`unbalanced function: ${name}`);
+}
+const constNum = (name) => {
+  const m = new RegExp(`\\b(?:export\\s+)?const\\s+${name}\\s*=\\s*(-?[\\d.]+)`).exec(statueSrc);
+  if (!m) throw new Error(`missing constant: ${name}`);
+  return Number(m[1]);
+};
+const vendorTextGeometry = read('vendor/TextGeometry.js');
+check('vendor TextGeometry uses height to override depth',
+  /parameters\.depth = parameters\.height !== undefined \? parameters\.height : 50/.test(vendorTextGeometry));
+const expectedDepth = constNum('LETTER_DEPTH');
+check(`TextGeometry receives BOTH height and depth = ${expectedDepth}`,
+  new RegExp(`height: ${expectedDepth},\\s*depth: ${expectedDepth}`).test(statueSrc));
+check('letter dimensions are measured from bounding box',
+  /geo\.computeBoundingBox\(\)/.test(statueSrc) && /const rawW = /.test(statueSrc) &&
+  /const rawH = /.test(statueSrc) && /const rawD = /.test(statueSrc));
+check(`letter scale forces target height ${constNum('LETTER_HEIGHT')} and depth ${expectedDepth}`,
+  /const sXY = targetH \/ rawH;/.test(statueSrc) && /const sZ = targetD \/ rawD;/.test(statueSrc) &&
+  /mesh\.scale\.set\(sXY, sXY, sZ\);/.test(statueSrc));
+check('letters are laid out using scaled real width',
+  /const advanceFor = \(item\) => \(item \? item\.w : SPACE_W\) \+ GAP;/.test(statueSrc));
+check(`letter size constants are ${constNum('LETTER_HEIGHT')} and ${expectedDepth}`,
+  constNum('LETTER_HEIGHT') === 2.2 && constNum('LETTER_DEPTH') === 0.65);
+
+// 用真实 Three.js 运行 statues.js 的几何/排版函数（canvas 只做最小 mock）
+globalThis.document = {
+  createElement() {
+    return {
+      width: 0, height: 0,
+      getContext() {
+        return {
+          fillStyle: '', fillRect() {}, beginPath() {}, arc() {}, fill() {},
+          getImageData(x, y, w, h) { return { data: new Uint8ClampedArray(w * h * 4) }; },
+          putImageData() {}
+        };
+      }
+    };
+  }
+};
+const testFont = {
+  generateShapes(text, size) {
+    const shapes = [];
+    for (const ch of String(text)) {
+      const g = fontJson.glyphs[ch];
+      if (g && g.o) shapes.push(shapeFromGlyph(g, size / fontJson.resolution));
+    }
+    return shapes;
+  }
+};
+(0, eval)(
+  'const THREE = globalThis.__THREE;\n' +
+  `const FONT_SIZE = ${constNum('FONT_SIZE')}; const BEVEL = ${constNum('BEVEL')};\n` +
+  `const LETTER_HEIGHT = ${constNum('LETTER_HEIGHT')}; const LETTER_DEPTH = ${constNum('LETTER_DEPTH')};\n` +
+  'const targetH = LETTER_HEIGHT; const targetD = LETTER_DEPTH;\n' +
+  `const GAP = ${constNum('GAP')}; const SPACE_W = ${constNum('SPACE_W')};\n` +
+  `const SCULPT_X = ${constNum('SCULPT_X')}; const SCULPT_Z = ${constNum('SCULPT_Z')}; const STROKE = ${constNum('STROKE')};\n` +
+  'const ROUND_GLYPHS = new Set(["B","C","D","G","J","O","P","Q","R","S","U"]);\n' +
+  'class TextGeometry extends THREE.ExtrudeGeometry { constructor(text, p) { p.depth = p.height !== undefined ? p.height : 50; super(p.font.generateShapes(text, p.size), p); } }\n' +
+  `const SITE_TITLE = ${JSON.stringify(SITE_TITLE)};\n` +
+  /export const VECTOR_GLYPHS = \{[\s\S]*?\n\};/.exec(statueSrc)[0].replace('export ', '') + '\n' +
+  ['strokeShape', 'ringShape', 'glyphShapes', 'glyphHasInk', 'makeStoneTexture',
+    'makeLetterGeometry', 'createLetters', 'syncLetterCollision'].map(fnSrc).join('\n') + '\n' +
+  'globalThis.__statueApi = { createLetters };'
+);
+const letterScene = new THREE.Scene();
+const letterObstacles = [];
+globalThis.__statueApi.createLetters({
+  scene: letterScene, obstacles: letterObstacles, renderer: null,
+  makeContactShadow() {
+    return {
+      position: { x: 0, z: 0 }, material: { opacity: 0 },
+      scale: { setScalar() {} }
+    };
+  }
+}, testFont);
+const expectedLetters = [...SITE_TITLE.toUpperCase()].filter((c) => c !== ' ').length;
+check('sculpture creates one obstacle per visible letter', letterObstacles.length === expectedLetters);
+let heightOK = true, depthOK = true, gapOK = true, groundOK = true, badGap = null;
+let prev = null;
+for (const o of letterObstacles) {
+  const box = new THREE.Box3().setFromObject(o.mesh);
+  if (Math.abs((box.max.y - box.min.y) - constNum('LETTER_HEIGHT')) > 0.02) heightOK = false;
+  if (Math.abs((box.max.z - box.min.z) - constNum('LETTER_DEPTH')) > 0.02) depthOK = false;
+  if (Math.abs(box.min.y) > 0.02) groundOK = false;
+  if (prev) {
+    const gap = (o.x - o.w / 2) - (prev.x + prev.w / 2);
+    // 空格本身也按 advance 计入 GAP，因此单词间实际间距 = SPACE_W + 2 * GAP
+    const maxGap = constNum('SPACE_W') + 2 * constNum('GAP');
+    if ((gap < constNum('GAP') - 0.02 || gap > maxGap + 0.02) && !badGap) {
+      badGap = { i: letterObstacles.indexOf(o), gap };
+      gapOK = false;
+    }
+  }
+  prev = o;
+}
+const rowWidth = letterObstacles[letterObstacles.length - 1].x + letterObstacles[letterObstacles.length - 1].w / 2
+  - (letterObstacles[0].x - letterObstacles[0].w / 2);
+check(`every letter is exactly ${constNum('LETTER_HEIGHT')} units high`, heightOK);
+check(`every letter is exactly ${constNum('LETTER_DEPTH')} units thick`, depthOK);
+check('letters stand on the ground, not floating', groundOK);
+// 倒地后应仍是真实高×厚的刚体，而不是被父级非等比缩放剪切变形
+const fallen = letterObstacles[0];
+fallen.pivot.rotation.x = Math.PI / 2;
+fallen.mesh.updateMatrixWorld(true);
+const fallenBox = new THREE.Box3().setFromObject(fallen.mesh);
+check(`fallen letter keeps true ${constNum('LETTER_HEIGHT')} x ${constNum('LETTER_DEPTH')} dimensions (no shear)`,
+  Math.abs((fallenBox.max.z - fallenBox.min.z) - constNum('LETTER_HEIGHT')) < 0.02 &&
+  Math.abs((fallenBox.max.y - fallenBox.min.y) - constNum('LETTER_DEPTH')) < 0.02);
+fallen.pivot.rotation.x = 0;
+check(`letters are evenly spaced by scaled real width${badGap ? ` (bad #${badGap.i}: ${badGap.gap.toFixed(2)})` : ''}`, gapOK);
+check(`sculpture row is not a giant wall (${rowWidth.toFixed(1)} units)`, rowWidth > 20 && rowWidth < 42);
+
+// ---------- 6. 草地：无条纹、无平铺重复 ----------
+const grassFn = /\bexport function makeGrassTexture[\s\S]*?\n\}/.exec(envSrc);
+check('makeGrassTexture exists', !!grassFn);
+if (grassFn) {
+  const body = grassFn[0];
+  check('grass texture has no sine/cosine stripe patterns',
+    !/Math\.(sin|cos)\(/.test(body));
+  check('grass texture has no repeat scaling / tile wrapping',
+    !/repeat\.set\(/.test(body) && !/RepeatWrapping/.test(body));
+}
+check('ground and backdrop share one non-tiled matte grass texture',
+  /const grassTex = makeGrassTexture\(renderer\)/.test(envSrc) &&
+  /map: grassTex, roughness: 1/.test(envSrc) &&
+  !/makeGrassTexture\(renderer,\s*\d+\)/.test(envSrc));
+const grassTex = (0, eval)(
+  'const THREE = globalThis.__THREE;\n' +
+  (/\bexport function makeGrassTexture[\s\S]*?\n\}/.exec(envSrc) || [''])[0].replace('export ', '') +
+  '\nglobalThis.__grassTex = makeGrassTexture(null);'
+) && globalThis.__grassTex;
+check('grass texture uses 1:1 UV with no tiling',
+  grassTex && grassTex.repeat.x === 1 && grassTex.repeat.y === 1 &&
+  grassTex.wrapS === THREE.ClampToEdgeWrapping);
+
+// ---------- 7. 右侧弯道：柔和顺滑的大弧线 ----------
+function turnAt(points, k) {
+  const t1 = new THREE.Vector3().subVectors(points[k], points[k - 1]).normalize();
+  const t2 = new THREE.Vector3().subVectors(points[k + 1], points[k]).normalize();
+  return Math.acos(Math.min(1, Math.max(-1, t1.dot(t2)))) * 180 / Math.PI;
+}
+let rightTurn = 0;
+for (let k = 2; k < samples.length - 1; k++) {
+  if (samples[k].z >= 28 && samples[k].z <= 50) rightTurn = Math.max(rightTurn, turnAt(samples, k));
+}
+check(`right-side bend near parking is a gentle arc (${rightTurn.toFixed(1)}deg)`, rightTurn < 15);
+check(`whole road has no kink (max ${maxTurn.toFixed(1)}deg)`, maxTurn < 26);
+
+// ---------- 8. 道路净空：障碍/岩石/树/积木不得压在公路或停车框 ----------
+const clearFns = ['nearRoad', 'isInParkingZone', 'canPlaceProp', 'findClearSpot']
+  .map((name) => {
+    const m = new RegExp(`\\b(?:export\\s+)?function\\s+${name}\\s*\\(`).exec(envSrc);
+    if (!m) throw new Error(`missing env function: ${name}`);
+    const b = envSrc.indexOf('{', m.index);
+    let depth = 0, inStr = null, lineC = false, blockC = false;
+    for (let k = b; k < envSrc.length; k++) {
+      const ch = envSrc[k], n = envSrc[k + 1];
+      if (lineC) { if (ch === '\n') lineC = false; continue; }
+      if (blockC) { if (ch === '*' && n === '/') { blockC = false; k++; } continue; }
+      if (inStr) { if (ch === '\\') { k++; continue; } if (ch === inStr) inStr = null; continue; }
+      if (ch === '/' && n === '/') { lineC = true; k++; continue; }
+      if (ch === '/' && n === '*') { blockC = true; k++; continue; }
+      if (ch === '"' || ch === "'" || ch === '`') { inStr = ch; continue; }
+      if (ch === '{') depth++;
+      else if (ch === '}') { depth--; if (depth === 0) return envSrc.slice(m.index, k + 1).replace('export ', ''); }
+    }
+    throw new Error(`unbalanced: ${name}`);
+  }).join('\n');
+const clearanceNum = /export const ROAD_CLEARANCE = ([\d.]+)/.exec(envSrc);
+const roadClearance = clearanceNum ? Number(clearanceNum[1]) : 6.5;
+globalThis.__nodes = TIMELINE_NODES;
+globalThis.__roadSamples = samples.map((p) => [p.x, p.z]);
+(0, eval)(
+  'const TIMELINE_NODES = globalThis.__nodes;\n' +
+  'const LIMIT = 87.5;\n' +
+  `const ROAD_CLEARANCE = ${roadClearance};\n` +
+  'const PARKING_HALF_X = 5.2; const PARKING_HALF_Z = 4.6;\n' +
+  'const roadSamples = globalThis.__roadSamples;\n' +
+  clearFns + '\n' +
+  'globalThis.__clearApi = { nearRoad, isInParkingZone, canPlaceProp, findClearSpot };'
+);
+const clearApi = globalThis.__clearApi;
+check('road clearance is at least 6.5 units', roadClearance >= 6.5);
+check('sample point on road centerline is rejected', !clearApi.canPlaceProp(samples[80].x, samples[80].z, 0));
+check('parking bay center is rejected', !clearApi.canPlaceProp(TIMELINE_NODES[0].x, TIMELINE_NODES[0].z, 0));
+check('far open grass is accepted', clearApi.canPlaceProp(70, -70, 1));
+const moved = clearApi.findClearSpot(samples[80].x, samples[80].z, 1);
+check('findClearSpot relocates a road blocker to grass',
+  moved !== null && clearApi.canPlaceProp(moved.x, moved.z, 1));
+// 三个石雕字母的摆放点都必须在公路净空之外
+for (const [sx, sz] of [[-8, -8], [2, -8], [12, -8]]) {
+  check(`sculpture spot (${sx},${sz}) clears road`, clearApi.canPlaceProp(sx, sz, 0.5));
+}
+check('trees/rocks/blocks all pass through the clearance filter',
+  /if \(!canPlaceProp\(x, z, 1\.2\)\) continue;/.test(envSrc) &&
+  /if \(!canPlaceProp\(cx, cz, 2\.6\)\) return;/.test(envSrc) &&
+  /if \(!canPlaceProp\(bx, bz, Math\.max\(w, d\) \/ 2\)\) return;/.test(envSrc));
+
+// ---------- 9. 石雕字母：浅灰白花岗岩色 ----------
+check('stone texture uses warm light granite #e6e3da',
+  /ctx\.fillStyle = '#e6e3da'/.test(statueSrc));
+check('stone speckles are neutral gray',
+  /rgba\(96,96,104/.test(statueSrc) && !/rgba\(58,64,72/.test(statueSrc));
+check('sculpture sits beside START roundabout, off the road',
+  constNum('SCULPT_Z') < 0 && constNum('SCULPT_X') > 0);
+
+const summary = `\n===== ${pass} PASS / ${fail} FAIL =====`;
+console.log(lines.concat(summary).join('\n') + '\n');
+if (fail > 0) process.exitCode = 1;

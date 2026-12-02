@@ -1,0 +1,469 @@
+import * as THREE from 'three';
+import { TIMELINE_NODES } from './projects.js';
+
+/* ============================================================
+ * showcase.js · Bruno Simon 风格 3D 项目展架 + 路侧停车框
+ * ------------------------------------------------------------
+ * 厚重暖木 / 深石板画框展架（整块展板注册为一个不可移动的静态 AABB，
+ * 覆盖左右立柱、屏幕与背框，杜绝从中间穿模）、顶部标题灯牌、
+ * MeshBasicMaterial 明亮大屏（真实截图优先，兜底明亮卡片 / 白色维护页）、
+ * 虚线停车框 + 地面箭头、可撞飞路锥。
+ * 同时提供停车检测与展示视角目标点给主循环使用。
+ * ============================================================ */
+
+export const PARK_W = 7.2;
+export const PARK_D = 6.0;
+export const PARK_HALF_W = PARK_W / 2;
+export const PARK_HALF_D = PARK_D / 2;
+
+const BOARD_W = 6.4;
+const BOARD_H = 4.0;
+const BOARD_CY = 3.0;
+const BOARD_BACK = PARK_HALF_D + 2.6;
+
+const showcases = [];
+let targetScene = null;
+function returnSceneAdd(mesh) { targetScene.add(mesh); }
+
+function fitFont(ctx, text, max, start, family) {
+  let size = start;
+  ctx.font = `bold ${size}px ${family}`;
+  while (ctx.measureText(text).width > max && size > 18) {
+    size -= 3;
+    ctx.font = `bold ${size}px ${family}`;
+  }
+  return size;
+}
+
+function finishTexture(cv, renderer) {
+  const tex = new THREE.CanvasTexture(cv);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  if (renderer && renderer.capabilities) tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+  return tex;
+}
+
+// 浏览器顶栏（三种屏幕共用）：三个小圆点 + 地址栏
+function drawBrowserBar(ctx, W, light) {
+  ctx.fillStyle = light ? '#f0f3f2' : '#e8eceb';
+  ctx.fillRect(0, 0, W, 74);
+  const dots = ['#ff6b6b', '#ffd166', '#5fd39a'];
+  dots.forEach((c, i) => {
+    ctx.fillStyle = c;
+    ctx.beginPath();
+    ctx.arc(40 + i * 34, 37, 11, 0, Math.PI * 2);
+    ctx.fill();
+  });
+  ctx.fillStyle = light ? '#ffffff' : '#dfe5e3';
+  ctx.beginPath();
+  if (ctx.roundRect) ctx.roundRect(150, 19, W - 210, 36, 18);
+  else ctx.rect(150, 19, W - 210, 36);
+  ctx.fill();
+  ctx.fillStyle = '#7a8a86';
+  ctx.font = '22px "Segoe UI", sans-serif';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('localhost:3000 / projects', 176, 38);
+  ctx.fillStyle = light ? '#dfe5e3' : '#d3dad8';
+  ctx.fillRect(0, 74, W, 3);
+}
+
+// 已发布项目兜底：明亮清新的模拟博客网页卡片（绝不黑屏）
+export function makeBlogCardTexture(node, renderer) {
+  const W = 1024;
+  const H = 640;
+  const cv = document.createElement('canvas');
+  cv.width = W;
+  cv.height = H;
+  const ctx = cv.getContext('2d');
+
+  ctx.fillStyle = '#fbfcfa';
+  ctx.fillRect(0, 0, W, H);
+  drawBrowserBar(ctx, W, true);
+
+  // 顶部彩色横幅
+  const band = ctx.createLinearGradient(0, 77, W, 220);
+  band.addColorStop(0, '#8fd6bf');
+  band.addColorStop(1, '#4fa98c');
+  ctx.fillStyle = band;
+  ctx.fillRect(0, 77, W, 150);
+  ctx.fillStyle = 'rgba(255,255,255,.22)';
+  ctx.beginPath();
+  ctx.arc(880, 120, 88, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(790, 190, 60, 0, Math.PI * 2);
+  ctx.fill();
+
+  // 日期徽章
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath();
+  if (ctx.roundRect) ctx.roundRect(54, 110, 250, 52, 26);
+  else ctx.rect(54, 110, 250, 52);
+  ctx.fill();
+  ctx.fillStyle = '#2f8d72';
+  ctx.font = 'bold 27px "Segoe UI", "Microsoft YaHei", sans-serif';
+  ctx.fillText(node.date, 78, 137);
+
+  // 大标题
+  ctx.fillStyle = '#1e323a';
+  fitFont(ctx, node.title, W - 110, 88, '"Microsoft YaHei", "Segoe UI", sans-serif');
+  ctx.fillText(node.title, 54, 330);
+
+  // 模拟博客配图与正文排版
+  ctx.fillStyle = '#e7eee9';
+  ctx.fillRect(54, 372, 430, 186);
+  const pic = ctx.createLinearGradient(54, 372, 484, 558);
+  pic.addColorStop(0, '#bfe2d2');
+  pic.addColorStop(1, '#7fb69e');
+  ctx.fillStyle = pic;
+  ctx.fillRect(66, 384, 406, 162);
+  ctx.fillStyle = 'rgba(255,255,255,.34)';
+  ctx.fillRect(96, 424, 170, 14);
+  ctx.fillRect(96, 454, 250, 10);
+  ctx.fillRect(96, 478, 210, 10);
+
+  ctx.fillStyle = '#b9c8c0';
+  ctx.fillRect(520, 376, 450, 22);
+  ctx.fillStyle = '#d9e2dc';
+  ctx.fillRect(520, 416, 450, 14);
+  ctx.fillRect(520, 446, 380, 14);
+  ctx.fillRect(520, 490, 450, 14);
+  ctx.fillRect(520, 520, 330, 14);
+  ctx.fillStyle = '#4fa98c';
+  ctx.fillRect(520, 556, 180, 30);
+
+  // 底部提示条
+  ctx.fillStyle = '#23423a';
+  ctx.fillRect(0, 580, W, 60);
+  ctx.fillStyle = '#d8f6ea';
+  ctx.font = 'bold 32px "Segoe UI", sans-serif';
+  ctx.fillText('PRESS [E] TO VISIT', 54, 612);
+
+  return finishTexture(cv, renderer);
+}
+
+// 筹备中：干净明亮的纯白浏览器维护页
+export function makeMaintenanceTexture(node, renderer) {
+  const W = 1024;
+  const H = 640;
+  const cv = document.createElement('canvas');
+  cv.width = W;
+  cv.height = H;
+  const ctx = cv.getContext('2d');
+
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, W, H);
+  drawBrowserBar(ctx, W, true);
+
+  // 居中齿轮图标
+  const cx = W / 2;
+  const cy = 268;
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.fillStyle = '#b9c6c0';
+  for (let i = 0; i < 8; i++) {
+    ctx.rotate(Math.PI / 4);
+    ctx.fillRect(-13, -66, 26, 26);
+  }
+  ctx.beginPath();
+  ctx.arc(0, 0, 46, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath();
+  ctx.arc(0, 0, 20, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#2f3b38';
+  ctx.font = 'bold 52px "Microsoft YaHei", "Segoe UI", sans-serif';
+  ctx.fillText('网站正在维护中', cx, 390);
+  ctx.fillStyle = '#8b9b95';
+  ctx.font = '30px "Microsoft YaHei", "Segoe UI", sans-serif';
+  ctx.fillText('敬请期待', cx, 446);
+
+  ctx.fillStyle = '#e6ece9';
+  ctx.beginPath();
+  if (ctx.roundRect) ctx.roundRect(cx - 190, 496, 380, 16, 8);
+  else ctx.rect(cx - 190, 496, 380, 16);
+  ctx.fill();
+  ctx.fillStyle = '#7fc3a9';
+  ctx.beginPath();
+  if (ctx.roundRect) ctx.roundRect(cx - 190, 496, 250, 16, 8);
+  else ctx.rect(cx - 190, 496, 250, 16);
+  ctx.fill();
+
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#d7dfdb';
+  ctx.fillRect(0, 580, W, 60);
+  ctx.fillStyle = '#6f7d78';
+  ctx.font = 'bold 30px "Segoe UI", sans-serif';
+  ctx.fillText('WORK IN PROGRESS', 54, 612);
+
+  return finishTexture(cv, renderer);
+}
+
+export function makeScreenTexture(node, renderer) {
+  return node.status === 'published'
+    ? makeBlogCardTexture(node, renderer)
+    : makeMaintenanceTexture(node, renderer);
+}
+
+// 兼容旧调用名
+export const makeBoardTexture = makeScreenTexture;
+
+// 顶部灯牌：项目名清晰写在横梁上
+function makeTitleTexture(node, renderer) {
+  const cv = document.createElement('canvas');
+  cv.width = 1024;
+  cv.height = 180;
+  const ctx = cv.getContext('2d');
+  ctx.fillStyle = '#2f3b42';
+  ctx.fillRect(0, 0, 1024, 180);
+  ctx.fillStyle = '#54e3c1';
+  ctx.fillRect(0, 0, 1024, 10);
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#e8f6f1';
+  fitFont(ctx, node.title, 930, 84, '"Microsoft YaHei", "Segoe UI", sans-serif');
+  ctx.fillText(node.title, 512, 98);
+  return finishTexture(cv, renderer);
+}
+
+function makeDashedParkingFrame(cx, cz, color) {
+  const seg = 0.46;
+  const step = seg + 0.32;
+  const mat = new THREE.MeshBasicMaterial({
+    color, transparent: true, opacity: 0.86, depthWrite: false,
+    polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3
+  });
+  const hx = PARK_HALF_W - 0.12;
+  const hz = PARK_HALF_D - 0.12;
+  for (let u = -hx; u <= hx; u += step) {
+    const len = Math.min(seg, hx - u + seg);
+    for (const z of [-hz, hz]) {
+      const b = new THREE.Mesh(new THREE.BoxGeometry(len, 0.015, 0.1), mat);
+      b.position.set(cx + u + len / 2, 0.055, cz + z);
+      b.renderOrder = 10;
+      returnSceneAdd(b);
+    }
+  }
+  for (let u = -hz; u <= hz; u += step) {
+    const len = Math.min(seg, hz - u + seg);
+    for (const x of [-hx, hx]) {
+      const b = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.015, len), mat);
+      b.position.set(cx + x, 0.055, cz + u + len / 2);
+      b.renderOrder = 10;
+      returnSceneAdd(b);
+    }
+  }
+}
+
+function makeGroundArrow(cx, cz, color) {
+  const shape = new THREE.Shape();
+  shape.moveTo(0, -1.1);
+  shape.lineTo(-0.85, 0.1);
+  shape.lineTo(-0.32, 0.1);
+  shape.lineTo(-0.32, 1.0);
+  shape.lineTo(0.32, 1.0);
+  shape.lineTo(0.32, 0.1);
+  shape.lineTo(0.85, 0.1);
+  shape.closePath();
+  const arrow = new THREE.Mesh(
+    new THREE.ShapeGeometry(shape),
+    new THREE.MeshBasicMaterial({
+      color, transparent: true, opacity: 0.68, side: THREE.DoubleSide, depthWrite: false,
+      polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3
+    })
+  );
+  arrow.rotation.x = -Math.PI / 2;
+  arrow.position.set(cx, 0.058, cz - 1.2);
+  arrow.renderOrder = 10;
+  targetScene.add(arrow);
+}
+
+function makeTrafficCone(ctx, x, z) {
+  const group = new THREE.Group();
+  const white = new THREE.MeshStandardMaterial({ color: 0xf3f0e8, roughness: 0.85 });
+  const red = new THREE.MeshStandardMaterial({ color: 0xff6b5c, roughness: 0.75 });
+  const base = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.08, 0.5), white);
+  base.position.y = 0.04;
+  const cone = new THREE.Mesh(new THREE.ConeGeometry(0.2, 0.52, 8), red);
+  cone.position.y = 0.34;
+  const band = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.17, 0.1, 8), white);
+  band.position.y = 0.34;
+  base.castShadow = true;
+  cone.castShadow = true;
+  group.add(base, cone, band);
+  group.position.set(x, 0, z);
+  ctx.scene.add(group);
+
+  const o = {
+    mesh: group, w: 0.5, h: 0.62, d: 0.5,
+    x, z, minY: 0, maxY: 0.62, vx: 0, vz: 0, mass: 0.8,
+    tiltX: 0, tiltZ: 0, tiltVelX: 0, tiltVelZ: 0,
+    meshY: 0, box: new THREE.Box3()
+  };
+  ctx.syncObstacleBox(o);
+  ctx.obstacles.push(o);
+}
+
+function makeBoard(ctx, node, index) {
+  const published = node.status === 'published';
+  const x = node.x + (published ? 0 : -0.7);
+  const z = node.z + BOARD_BACK;
+  const group = new THREE.Group();
+  group.position.set(x, 0, z);
+  group.rotation.y = Math.PI + (published ? 0 : 0.16); // 屏幕法线指向 -Z，正对驶来的小车
+
+  // 暖木 / 深石板粗立柱与横梁，建筑厚重感
+  const postMat = new THREE.MeshStandardMaterial({
+    color: published ? 0x7a5b43 : 0x4a5156, roughness: 0.78, metalness: 0.05
+  });
+  const frameMat = new THREE.MeshStandardMaterial({
+    color: published ? 0x35434b : 0x4d5154, roughness: 0.5, metalness: 0.35
+  });
+  const postH = BOARD_CY + BOARD_H / 2 + 0.95;
+  const postX = BOARD_W / 2 - 0.12;
+
+  for (const side of [-1, 1]) {
+    const post = new THREE.Mesh(new THREE.BoxGeometry(0.44, postH, 0.44), postMat);
+    post.position.set(side * postX, postH / 2, 0.14);
+    post.castShadow = true;
+    group.add(post);
+
+    // 立柱只保留接触阴影；碰撞统一交给下面覆盖整块展板的静态 AABB
+    const worldX = x - side * postX;
+    ctx.makeContactShadow(worldX, z, 0.7, 0.32);
+  }
+
+  const beam = new THREE.Mesh(new THREE.BoxGeometry(BOARD_W + 0.9, 1.05, 0.52), postMat);
+  beam.position.set(0, BOARD_CY + BOARD_H / 2 + 0.62, 0.14);
+  beam.castShadow = true;
+  group.add(beam);
+
+  // 顶部标题灯牌（局部 +Z 面，旋转后朝向世界 -Z）
+  const title = new THREE.Mesh(
+    new THREE.PlaneGeometry(BOARD_W + 0.5, 0.86),
+    new THREE.MeshBasicMaterial({ map: makeTitleTexture(node, ctx.renderer), side: THREE.FrontSide })
+  );
+  title.position.set(0, BOARD_CY + BOARD_H / 2 + 0.62, 0.41);
+  group.add(title);
+
+  // 立体背框与屏幕背板
+  const back = new THREE.Mesh(
+    new THREE.BoxGeometry(BOARD_W + 0.34, BOARD_H + 0.34, 0.26), frameMat
+  );
+  back.position.set(0, BOARD_CY, 0);
+  back.castShadow = true;
+  group.add(back);
+
+  for (const [w, h, px, py] of [
+    [BOARD_W + 0.5, 0.18, 0, BOARD_CY + BOARD_H / 2 + 0.1],
+    [BOARD_W + 0.5, 0.18, 0, BOARD_CY - BOARD_H / 2 - 0.1],
+    [0.18, BOARD_H + 0.5, -(BOARD_W + 0.5) / 2, BOARD_CY],
+    [0.18, BOARD_H + 0.5, (BOARD_W + 0.5) / 2, BOARD_CY]
+  ]) {
+    const bar = new THREE.Mesh(new THREE.BoxGeometry(w, h, 0.36), frameMat);
+    bar.position.set(px, py, 0.12);
+    bar.castShadow = true;
+    group.add(bar);
+  }
+
+  // 顶部细灯带：只改自发光强度呼吸，绝不缩放展架几何（碰撞体保持精确对齐）
+  const accentMat = new THREE.MeshStandardMaterial({
+    color: published ? 0x54e3c1 : 0x9a9da0,
+    emissive: published ? 0x1c8c74 : 0x000000,
+    emissiveIntensity: 0.5, roughness: 0.5, metalness: 0.2
+  });
+  const strip = new THREE.Mesh(new THREE.BoxGeometry(BOARD_W - 0.4, 0.08, 0.1), accentMat);
+  strip.position.set(0, BOARD_CY - BOARD_H / 2 - 0.02, 0.34);
+  group.add(strip);
+
+  // 明亮大屏：MeshBasicMaterial 不受光照/阴影影响，永远清晰
+  const screenMat = new THREE.MeshBasicMaterial({
+    map: makeScreenTexture(node, ctx.renderer),
+    side: THREE.FrontSide, toneMapped: false
+  });
+  const screen = new THREE.Mesh(new THREE.PlaneGeometry(BOARD_W, BOARD_H), screenMat);
+  screen.position.set(0, BOARD_CY, 0.17); // 局部 +Z = 世界 -Z，正对停车位
+  group.add(screen);
+
+  // 真实截图优先；加载失败保留上面的兜底卡片/维护页
+  if (published && node.previewImage) {
+    new THREE.TextureLoader().load(
+      node.previewImage,
+      (tex) => {
+        tex.colorSpace = THREE.SRGBColorSpace;
+        if (ctx.renderer && ctx.renderer.capabilities) {
+          tex.anisotropy = ctx.renderer.capabilities.getMaxAnisotropy();
+        }
+        screenMat.map = tex;
+        screenMat.needsUpdate = true;
+      },
+      undefined,
+      () => { /* 图片缺失或加载失败：保持明亮兜底贴图 */ }
+    );
+  }
+
+  ctx.scene.add(group);
+  ctx.makeContactShadow(x, z, 2.6, 0.26);
+
+  // 一整块静态 AABB：直接由真实世界矩阵求出，覆盖左右立柱、屏幕、背框和横梁，
+  // 已发布与筹备中的展板都注册。小车双圆与被撞飞的积木/字母都会被整块挡住。
+  group.updateMatrixWorld(true);
+  const bounds = new THREE.Box3().setFromObject(group);
+  ctx.registerStaticBox(bounds.min.x, bounds.min.z, bounds.max.x, bounds.max.z,
+    published ? 'showcase' : 'showcase_soon');
+
+  const show = { node, group, accentMat, phase: index * 1.7, published };
+  showcases.push(show);
+  return show;
+}
+
+export function buildShowcases(ctx) {
+  targetScene = ctx.scene;
+  showcases.length = 0;
+  TIMELINE_NODES.forEach((node, index) => {
+    const published = node.status === 'published';
+    makeDashedParkingFrame(node.x, node.z, published ? 0xc9f6ea : 0xe6e1d6);
+    makeGroundArrow(node.x, node.z, published ? 0x54e3c1 : 0xd9a45b);
+    makeBoard(ctx, node, index);
+    if (!published) {
+      makeTrafficCone(ctx, node.x - 1.8, node.z + PARK_HALF_D - 0.2);
+      makeTrafficCone(ctx, node.x + 1.8, node.z + PARK_HALF_D - 0.2);
+    }
+  });
+}
+
+export function updateShowcases() {
+  const t = performance.now() * 0.001;
+  for (const s of showcases) {
+    if (!s.published) continue;
+    s.accentMat.emissiveIntensity = 0.45 + 0.28 * (0.5 + 0.5 * Math.sin(t * 1.8 + s.phase));
+  }
+}
+
+export function findActiveShowcase(carPosition, nodes = TIMELINE_NODES) {
+  for (const node of nodes) {
+    if (Math.abs(carPosition.x - node.x) <= PARK_HALF_W &&
+        Math.abs(carPosition.z - node.z) <= PARK_HALF_D) return node;
+  }
+  return null;
+}
+
+export function getTeleportTarget(node) {
+  return {
+    x: node.x,
+    z: node.z - PARK_HALF_D - 1.8,
+    heading: 0
+  };
+}
+
+// 偏低、偏斜侧的近景展示视角：画面中心略高于展板中心，使展板居中偏下，避开顶部导航
+export function getShowcaseView(node) {
+  return {
+    position: new THREE.Vector3(node.x + 4.8, 2.4, node.z - 7.6),
+    lookAt: new THREE.Vector3(node.x, 3.4, node.z + 3.0)
+  };
+}

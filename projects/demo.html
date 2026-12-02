@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>我的第一个 HTML 项目 · 示例</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0; padding: 0; min-height: 100%;
+      font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+      color: #1f2d38;
+      background:
+        radial-gradient(1100px 600px at 12% -10%, #ffe0d2 0%, transparent 55%),
+        radial-gradient(900px 700px at 100% 0%, #d7ecff 0%, transparent 55%),
+        linear-gradient(160deg, #fbf7f2 0%, #eef5f4 100%);
+    }
+    body { padding: 42px clamp(20px, 6vw, 72px) 56px; }
+    .wrap { max-width: 940px; margin: 0 auto; }
+
+    .eyebrow {
+      display: inline-flex; align-items: center; gap: 8px;
+      font-size: 12px; font-weight: 800; letter-spacing: .14em;
+      color: #d2694c; text-transform: uppercase;
+      padding: 7px 13px; border-radius: 999px;
+      background: rgba(255,255,255,.62);
+      border: 1px solid rgba(210,105,76,.18);
+      backdrop-filter: blur(10px);
+    }
+    .eyebrow i { width: 7px; height: 7px; border-radius: 50%; background: #d2694c; }
+
+    h1 {
+      font-size: clamp(30px, 4.6vw, 56px);
+      line-height: 1.14; letter-spacing: -.02em;
+      margin: 22px 0 14px;
+    }
+    h1 span {
+      background: linear-gradient(100deg, #e8684a, #f0a35e 55%, #4a9fd8);
+      -webkit-background-clip: text; background-clip: text; color: transparent;
+    }
+    .lead { font-size: 16px; line-height: 1.85; color: #5a6b76; max-width: 660px; margin: 0 0 34px; }
+
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; }
+    .card {
+      background: rgba(255,255,255,.72);
+      border: 1px solid rgba(36,52,63,.08);
+      border-radius: 20px; padding: 22px;
+      box-shadow: 0 14px 38px rgba(43,74,92,.09);
+      backdrop-filter: blur(12px);
+      transition: transform .25s ease, box-shadow .25s ease;
+    }
+    .card:hover { transform: translateY(-4px); box-shadow: 0 20px 46px rgba(43,74,92,.14); }
+    .card .num { font-size: 12px; font-weight: 800; color: #9aa9b2; letter-spacing: .1em; }
+    .card h3 { margin: 10px 0 8px; font-size: 18px; }
+    .card p { margin: 0; font-size: 13px; line-height: 1.75; color: #6a7b86; }
+    .tag {
+      display: inline-block; margin-top: 14px; font-size: 11px; font-weight: 700;
+      padding: 4px 10px; border-radius: 999px; color: #3e7f6a; background: #e4f4ec;
+    }
+
+    .note {
+      margin-top: 30px; padding: 18px 20px; border-radius: 16px;
+      background: rgba(255,255,255,.6); border: 1px dashed rgba(36,52,63,.18);
+      font-size: 13px; line-height: 1.8; color: #60727e;
+    }
+    .note code {
+      font-family: ui-monospace, Consolas, monospace; font-size: 12px;
+      background: rgba(36,52,63,.07); padding: 2px 6px; border-radius: 5px;
+    }
+    .date { margin-top: 26px; font-size: 12px; color: #8998a2; letter-spacing: .08em; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="eyebrow"><i></i> DRIVE LAND · PROJECT 01</div>
+    <h1>我的第一个<br /><span>HTML 项目</span></h1>
+    <p class="lead">
+      这是一块用来测试「时间轴公路」弹窗预览的示例页面。纯 HTML + CSS 写成，
+      无需任何依赖，直接放进 iframe 就能正常显示。你可以把它替换成自己的作品。
+    </p>
+
+    <div class="grid">
+      <div class="card">
+        <div class="num">01 / STRUCTURE</div>
+        <h3>原生结构</h3>
+        <p>语义化标签与清晰层级，不依赖框架，打开即用。</p>
+        <span class="tag">HTML5</span>
+      </div>
+      <div class="card">
+        <div class="num">02 / STYLE</div>
+        <h3>柔和视觉</h3>
+        <p>渐变背景与毛玻璃卡片，保留轻盈的玩具沙盘气质。</p>
+        <span class="tag">CSS3</span>
+      </div>
+      <div class="card">
+        <div class="num">03 / FUTURE</div>
+        <h3>继续延伸</h3>
+        <p>后面的里程碑还空着，等你把新作品放进来。</p>
+        <span class="tag">More soon</span>
+      </div>
+    </div>
+
+    <div class="note">
+      想换成自己的项目：编辑 <code>projects.js</code>，把节点 1 的
+      <code>url</code> 改成 <code>./projects/demo.html</code> 之外的路径即可，
+      例如 <code>../个人博客网站/home.html</code>。顶部进度条、立牌和底部卡片会自动同步。
+    </div>
+    <div class="date">2026.11.26 · 示例占位页</div>
+  </div>
+</body>
+</html>

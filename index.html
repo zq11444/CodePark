@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>DRIVE LAND · 3D 互动驾驶</title>
+    <link rel="stylesheet" href="./style.css" />
+
+    <!-- 原生 ES Module：通过 importmap 引入固定版本 Three.js，无需打包工具 -->
+    <script type="importmap">
+      {
+        "imports": {
+          "three": "./vendor/three.module.js"
+        }
+      }
+    </script>
+  </head>
+  <body>
+    <canvas id="scene"></canvas>
+
+    <!-- 顶部时间轴进度条：点击节点可平滑传送到对应停车区 -->
+    <nav class="timeline-bar" id="timelineBar" aria-label="时间轴导航"></nav>
+
+    <!-- 极简操作提示 -->
+    <div class="hud">
+      <div class="hud__title">
+        <span class="hud__dot"></span>
+        DRIVE LAND <em>TIMELINE</em>
+      </div>
+      <div class="hud__row">
+        <span class="hud__keys"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></span>
+        <span class="hud__label">移动 / 转向</span>
+      </div>
+      <div class="hud__row">
+        <span class="hud__keys"><kbd>↑</kbd><kbd>↓</kbd><kbd>←</kbd><kbd>→</kbd></span>
+        <span class="hud__label">方向键同样可用</span>
+      </div>
+      <div class="hud__row">
+        <span class="hud__keys"><kbd class="kbd--wide">Space</kbd></span>
+        <span class="hud__label">刹车</span>
+      </div>
+    </div>
+
+    <!-- 极简仪表 -->
+    <div class="gauge" aria-hidden="true">
+      <div class="gauge__gear" id="gear">N</div>
+      <div class="gauge__meta">
+        <strong id="speed">0</strong>
+        <span>km/h</span>
+      </div>
+    </div>
+
+    <!-- 底部节点交互卡片 -->
+    <section class="node-card" id="nodeCard" aria-live="polite">
+      <div class="node-card__tag" id="nodeDate"></div>
+      <h2 class="node-card__title" id="nodeTitle"></h2>
+      <p class="node-card__desc" id="nodeDesc"></p>
+      <div class="node-card__actions" id="nodeActions">
+        <button class="btn btn--primary" id="btnPreview">进入体验 (E)</button>
+        <button class="btn" id="btnNewTab">新标签页打开</button>
+        <button class="btn btn--ghost" id="btnResume">继续驾驶</button>
+      </div>
+      <div class="node-card__hint" id="nodeHint">该项目正在施工中，敬请期待</div>
+    </section>
+
+    <!-- Iframe 预览模态框 -->
+    <div class="modal" id="modal" aria-hidden="true">
+      <div class="modal__backdrop" id="modalBackdrop"></div>
+      <div class="modal__panel" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+        <header class="modal__head">
+          <div class="modal__title" id="modalTitle"></div>
+          <div class="modal__actions">
+            <button class="btn btn--ghost" id="btnModalNewTab">新标签页打开</button>
+            <button class="btn btn--ghost" id="btnModalClose">关闭 (ESC)</button>
+          </div>
+        </header>
+        <iframe class="modal__frame" id="modalFrame" title="项目预览"></iframe>
+      </div>
+    </div>
+
+    <div class="loading" id="loading">正在加载 3D 世界…</div>
+
+    <script>
+      // 加载兜底：超时或模块报错时给出可操作的提示，不再无限转圈
+      (function () {
+        var loading = document.getElementById('loading');
+        var failed = false;
+        function fail(msg) {
+          if (failed || !loading) return;
+          failed = true;
+          loading.textContent = msg;
+          loading.classList.add('is-error');
+        }
+        window.addEventListener('error', function (e) {
+          if (e.target && e.target.tagName === 'SCRIPT') {
+            fail('加载失败：请双击「双击启动网页.bat」，再访问 http://localhost:3000/driving-world/index.html');
+          }
+        }, true);
+        window.addEventListener('unhandledrejection', function () {
+          fail('模块加载失败：请确认 vendor/three.module.js 存在，并通过本地服务器打开');
+        });
+        setTimeout(function () {
+          if (loading && !loading.classList.contains('is-hidden')) {
+            fail('加载超时：请双击「双击启动网页.bat」用本地服务器打开，不要直接双击 HTML 文件');
+          }
+        }, 8000);
+      })();
+    </script>
+
+    <script type="module" src="./main.js"></script>
+  </body>
+</html>
