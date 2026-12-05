@@ -12,6 +12,7 @@ import {
   buildGarage, findActiveGarage, getGarageView, GARAGE_SPOT
 } from './showcase.js';
 import { VEHICLES, getVehicleSpec, buildVehicle, collisionFromSpec } from './vehicles.js';
+import { stylizeScene, updateStylize } from './stylize.js';
 
 /* ============================================================
  * DRIVE LAND · 核心主循环
@@ -31,10 +32,13 @@ renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+// P0-1：ACES 电影级色调映射。高光柔和滚降，暗部不再一片灰；曝光单独可调。
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.02;
 
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x8fc4e8);
-scene.fog = new THREE.Fog(HORIZON, 70, 250);
+scene.background = new THREE.Color(0x57608f);
+scene.fog = new THREE.Fog(0xdd9f8a, 70, 240);
 
 const camera = new THREE.PerspectiveCamera(
   60, window.innerWidth / window.innerHeight, 0.1, 800
@@ -46,9 +50,9 @@ scene.add(new THREE.HemisphereLight(0xffd9a8, 0x7a8f96, 0.78));
 // 约 33° 仰角的午后斜阳，2048² PCFSoft 阴影每帧零延迟跟随小车。
 // 阴影相机视野收紧到小车周边 ±45：同样的 2048²贴图覆盖更小范围 → 单位像素密度更高，
 // 影子边缘更锐利、更贴合轮胎；near/far 同步收紧，去掉多余的深度浪费。
-const SUN_OFFSET = new THREE.Vector3(35, 26, 18);
+const SUN_OFFSET = new THREE.Vector3(40, 15, 22);
 const SUN_SHADOW_EXTENT = 45;
-const sun = new THREE.DirectionalLight(0xfff0d4, 2.1);
+const sun = new THREE.DirectionalLight(0xffe0c0, 1.25);
 sun.position.copy(SUN_OFFSET);
 sun.target.position.set(0, 0, 0);
 sun.castShadow = true;
@@ -140,6 +144,7 @@ let wheelPivots = vehicle.wheels;
 let spinners = vehicle.spinners;
 let taillights = vehicle.taillights;
 scene.add(car);
+stylizeScene(scene);
 
 // 车底 AO + 四轮专属暗斑直接挂在 car 根节点（不是会点头的 body 子组）：
 // 与车轮共享同一个世界矩阵，不受避震倾斜影响，全速行驶也零延迟。
@@ -271,6 +276,7 @@ function switchVehicle(id) {
   car.position.set(px, 0, pz);
   car.rotation.y = h;
   scene.add(car);
+  stylizeScene(car);
 
   syncVehiclePhysics(spec);
   attachVehicleShadows();
@@ -1078,6 +1084,7 @@ function animate() {
   // 所有移动/转向/碰撞修正都已完成：先把 car 整棵子树（含车底 AO 与四轮暗斑）
   // 的世界矩阵一次性刷到最新，再同步平行光。阴影贴片与车轮共用同一帧矩阵，
   // 不存在跨帧 lerp，也不存在"车先动、影子后动"的 1 帧延迟。
+  updateStylize(sun);
   car.updateMatrixWorld(true);
   updateSunShadow();
   updateHud(dt);

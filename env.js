@@ -10,7 +10,7 @@ import { TIMELINE_NODES } from './projects.js';
 
 export const GROUND_SIZE = 180;
 export const LIMIT = GROUND_SIZE / 2 - 2.5;
-export const HORIZON = 0xf6d9b6; // 与天空穹顶地平线、Fog 严格一致，无土黄色断层
+export const HORIZON = 0xf0a978; // 傍晚暖橙地平线，与天空穹顶地平线严格一致，无土黄色断层
 
 // 由 main.js 注入的共享状态；函数签名保持简单，便于单元测试提取
 let scene = null;
@@ -32,26 +32,37 @@ export function setupEnvContext(ctx) {
 // ------------------------------------------------------------
 export function makeSkyDome(targetScene, horizon = HORIZON) {
   const cv = document.createElement('canvas');
-  cv.width = 16;
+  cv.width = 64;          // 64 而非 16：竖向渐变更平滑，肉眼看不到色阶
   cv.height = 512;
   const ctx = cv.getContext('2d');
-  const g = ctx.createLinearGradient(0, 0, 0, 512);
   const h = '#' + horizon.toString(16).padStart(6, '0');
-  g.addColorStop(0.00, '#5fa9e0');
-  g.addColorStop(0.28, '#8fc4e8');
-  g.addColorStop(0.42, '#cfe3e4');
-  g.addColorStop(0.50, h);
-  g.addColorStop(0.68, h);
-  g.addColorStop(0.85, h);
-  g.addColorStop(1.00, h);
+  const g = ctx.createLinearGradient(0, 0, 0, 512);
+  g.addColorStop(0.00, '#2c3a63');   // 天顶：深蓝紫
+  g.addColorStop(0.34, '#4e5583');   // 上层：暮蓝
+  g.addColorStop(0.46, '#8a7a9b');   // 中层：灰紫
+  g.addColorStop(0.55, '#cf8f93');   // 近地平线：暖粉
+  g.addColorStop(0.62, h);           // 地平线：暖橙
+  g.addColorStop(1.00, h);           // 地平线以下（被地面遮住，保持同色）
   ctx.fillStyle = g;
-  ctx.fillRect(0, 0, 16, 512);
+  ctx.fillRect(0, 0, 64, 512);
+
+  // 夕阳余晖：地平线上方一小团暖色（半径必须小，否则整片天被漂白——实测踩过）
+  const glow = ctx.createRadialGradient(32, 320, 10, 32, 320, 110);
+  glow.addColorStop(0.0, 'rgba(255, 206, 150, 0.22)');
+  glow.addColorStop(1.0, 'rgba(255, 206, 150, 0.00)');
+  ctx.globalCompositeOperation = 'lighter';
+  ctx.fillStyle = glow;
+  ctx.fillRect(0, 0, 64, 512);
+  ctx.globalCompositeOperation = 'source-over';
+
   const tex = new THREE.CanvasTexture(cv);
   tex.colorSpace = THREE.SRGBColorSpace;
   const dome = new THREE.Mesh(
     new THREE.SphereGeometry(480, 32, 16),
     new THREE.MeshBasicMaterial({ map: tex, side: THREE.BackSide, fog: false, depthWrite: false })
   );
+  // 关键：天空是按 sRGB hex 手写的，不要再被 ACES 压一遍，否则整体发灰、和雾色断层
+  dome.material.toneMapped = false;
   dome.renderOrder = -10;
   targetScene.add(dome);
   return dome;
