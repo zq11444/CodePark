@@ -1,12 +1,17 @@
 import * as THREE from 'three';
 import { TIMELINE_NODES } from './projects.js';
-import { GROUND_SIZE, LIMIT, HORIZON, buildEnvironment, makeContactShadow, updateTrees } from './env.js';
+import {
+  GROUND_SIZE, LIMIT, HORIZON, buildEnvironment, makeContactShadow,
+  makeCarContactShadow, makeWheelContactShadows, updateTrees
+} from './env.js';
 import {
   buildSiteTitleSculpture, knockDownLetter, syncLetterCollision, updateFallenLetters, letterOBB
 } from './statues.js';
 import {
-  buildShowcases, updateShowcases, findActiveShowcase, getTeleportTarget, getShowcaseView
+  buildShowcases, updateShowcases, findActiveShowcase, getTeleportTarget, getShowcaseView,
+  buildGarage, findActiveGarage, getGarageView, GARAGE_SPOT
 } from './showcase.js';
+import { VEHICLES, getVehicleSpec, buildVehicle, collisionFromSpec } from './vehicles.js';
 
 /* ============================================================
  * DRIVE LAND · 核心主循环
@@ -38,21 +43,27 @@ const camera = new THREE.PerspectiveCamera(
 scene.add(new THREE.AmbientLight(0xffffff, 0.32));
 scene.add(new THREE.HemisphereLight(0xffd9a8, 0x7a8f96, 0.78));
 
-// 约 33° 仰角的午后斜阳，2048² PCFSoft 阴影每帧跟随小车
+// 约 33° 仰角的午后斜阳，2048² PCFSoft 阴影每帧零延迟跟随小车。
+// 阴影相机视野收紧到小车周边 ±45：同样的 2048²贴图覆盖更小范围 → 单位像素密度更高，
+// 影子边缘更锐利、更贴合轮胎；near/far 同步收紧，去掉多余的深度浪费。
 const SUN_OFFSET = new THREE.Vector3(35, 26, 18);
+const SUN_SHADOW_EXTENT = 45;
 const sun = new THREE.DirectionalLight(0xfff0d4, 2.1);
 sun.position.copy(SUN_OFFSET);
 sun.target.position.set(0, 0, 0);
 sun.castShadow = true;
 sun.shadow.mapSize.set(2048, 2048);
-sun.shadow.camera.left = -46;
-sun.shadow.camera.right = 46;
-sun.shadow.camera.top = 46;
-sun.shadow.camera.bottom = -46;
+sun.shadow.camera.left = -SUN_SHADOW_EXTENT;
+sun.shadow.camera.right = SUN_SHADOW_EXTENT;
+sun.shadow.camera.top = SUN_SHADOW_EXTENT;
+sun.shadow.camera.bottom = -SUN_SHADOW_EXTENT;
 sun.shadow.camera.near = 1;
-sun.shadow.camera.far = 180;
-sun.shadow.bias = -0.0004;
-sun.shadow.normalBias = 0.02;
+sun.shadow.camera.far = 150;
+// bias/normalBias 压到极小：normalBias 过大会让向阳面轮胎的投影向内缩进、
+// 和轮胎底部脱节（右后轮露亮地面就是这么来的）。这里有车底 AO + 四轮暗斑兜底，
+// 所以可以安全地几乎不加法线偏移。
+sun.shadow.bias = -0.0001;
+sun.shadow.normalBias = 0.002;
 scene.add(sun, sun.target);
 
 // ------------------------------------------------------------
@@ -110,80 +121,49 @@ const worldCtx = {
 buildEnvironment(worldCtx);
 buildSiteTitleSculpture(worldCtx);
 buildShowcases(worldCtx);
+buildGarage(worldCtx);
 
 // ------------------------------------------------------------
-// 4. 小车：车身 / 车顶 / 车窗 / 4 个轮子 / 前后灯
+// 4. 可切换车辆（vehicles.js 统一装配标准）
 // ------------------------------------------------------------
-function createCar() {
-  const car = new THREE.Group();
-  const body = new THREE.Group();
-  car.add(body);
+// 车轮半径同时决定轮胎触地高度：pivot.y = wheelRadius 时轮子最低点严格落在 y=0。
+// 这里保留经典车默认值，换车后所有尺寸 / 碰撞 / 阴影都以当前车型 spec 为真值。
+const WHEEL_RADIUS = 0.4;
 
-  const mat = (color, extra = {}) =>
-    new THREE.MeshStandardMaterial({ color, roughness: 0.6, metalness: 0.05, flatShading: true, ...extra });
+let vehicleId = 'classic';
+let spec = getVehicleSpec(vehicleId);
+let vehicle = buildVehicle(spec, THREE);
+let car = vehicle.root;
+let body = vehicle.bodyGroup;
+let frontPivots = vehicle.frontPivots;
+let wheelPivots = vehicle.wheels;
+let spinners = vehicle.spinners;
+let taillights = vehicle.taillights;
+scene.add(car);
 
-  const bodyMat = mat(0xff7864);
-  const roofMat = mat(0xfff4e6);
-  const glassMat = mat(0x37474f, { roughness: 0.25, metalness: 0.15 });
-  const tireMat = mat(0x2d353c, { roughness: 0.95 });
-  const rimMat = mat(0xeef3f5, { roughness: 0.35, metalness: 0.35 });
-  const headMat = mat(0xfff6c4, { emissive: 0xffd76a, emissiveIntensity: 0.9, roughness: 0.3 });
-  const tailMat = mat(0xff5252, { emissive: 0xc62828, emissiveIntensity: 0.6 });
+// 车底 AO + 四轮专属暗斑直接挂在 car 根节点（不是会点头的 body 子组）：
+// 与车轮共享同一个世界矩阵，不受避震倾斜影响，全速行驶也零延迟。
+let carAO = null;
+let wheelAO = [];
+function attachVehicleShadows() {
+  carAO = makeCarContactShadow(spec.aoWidth, spec.aoLength);
+  car.add(carAO);
+  wheelAO = makeWheelContactShadows(spec.wheelOffsets, spec.wheelRadius);
+  for (const patch of wheelAO) car.add(patch);
+}
+attachVehicleShadows();
 
-  function addBox(geo, material, x, y, z) {
-    const m = new THREE.Mesh(geo, material);
-    m.position.set(x, y, z);
-    m.castShadow = true;
-    m.receiveShadow = true;
-    body.add(m);
-    return m;
-  }
-
-  addBox(new THREE.BoxGeometry(2.0, 0.55, 3.4), bodyMat, 0, 0.72, 0);
-  addBox(new THREE.BoxGeometry(1.86, 0.18, 1.05), bodyMat, 0, 1.02, 1.12);
-  addBox(new THREE.BoxGeometry(1.62, 0.62, 1.55), roofMat, 0, 1.3, -0.34);
-  addBox(new THREE.BoxGeometry(1.42, 0.42, 0.06), glassMat, 0, 1.34, 0.45);
-  addBox(new THREE.BoxGeometry(1.42, 0.4, 0.06), glassMat, 0, 1.33, -1.13);
-  addBox(new THREE.BoxGeometry(0.06, 0.4, 1.22), glassMat, 0.82, 1.34, -0.34);
-  addBox(new THREE.BoxGeometry(0.06, 0.4, 1.22), glassMat, -0.82, 1.34, -0.34);
-
-  const lampGeo = new THREE.SphereGeometry(0.15, 8, 6);
-  for (const x of [-0.62, 0.62]) {
-    const lamp = new THREE.Mesh(lampGeo, headMat);
-    lamp.position.set(x, 0.84, 1.7);
-    lamp.castShadow = true;
-    body.add(lamp);
-    const tail = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.14, 0.06), tailMat);
-    tail.position.set(x, 0.86, -1.72);
-    body.add(tail);
-  }
-
-  const wheelGeo = new THREE.CylinderGeometry(0.4, 0.4, 0.3, 12);
-  wheelGeo.rotateZ(Math.PI / 2);
-  const hubGeo = new THREE.CylinderGeometry(0.17, 0.17, 0.32, 10);
-  hubGeo.rotateZ(Math.PI / 2);
-  const frontPivots = [];
-  const spinners = [];
-  for (const z of [1.1, -1.1]) {
-    for (const x of [-1.02, 1.02]) {
-      const pivot = new THREE.Group();
-      pivot.position.set(x, 0.42, z);
-      car.add(pivot);
-      const wheel = new THREE.Mesh(wheelGeo, tireMat);
-      wheel.castShadow = true;
-      pivot.add(wheel);
-      const hub = new THREE.Mesh(hubGeo, rimMat);
-      hub.castShadow = true;
-      pivot.add(hub);
-      spinners.push(wheel, hub);
-      if (z > 0) frontPivots.push(pivot);
+// 装配自检：四个轮胎最低点的世界 Y 必须严格等于 0.00（正常静默，异常才告警）。
+function verifyWheelGroundContact() {
+  car.updateMatrixWorld(true);
+  for (const pivot of wheelPivots) {
+    const lowest = new THREE.Box3().setFromObject(pivot).min.y;
+    if (Math.abs(lowest) > 1e-6) {
+      console.warn(`[${vehicleId}] wheel lowest point y=${lowest.toFixed(4)}, expected 0.00`);
     }
   }
-  return { car, body, frontPivots, spinners };
 }
-
-const { car, body, frontPivots, spinners } = createCar();
-scene.add(car);
+verifyWheelGroundContact();
 
 // ------------------------------------------------------------
 // 5. 输入与驾驶参数
@@ -201,15 +181,13 @@ window.addEventListener('keyup', (e) => {
 });
 window.addEventListener('blur', () => { for (const k of handled) keys[k] = false; });
 
-const MAX_SPEED = 16;
-const MAX_REVERSE = 7;
-const ACCEL = 22;
-const REVERSE_ACCEL = 17;
-const DRAG = 1.0;
-const BRAKE_DAMP = 5.5;
-const WHEELBASE = 2.2;
-const MAX_STEER = 0.55;
-const WHEEL_RADIUS = 0.4;
+// 驾驶参数随车型切换（极速 / 加速 / 转向 / 质量等都在 vehicles.js 的 spec 里）
+let drive = {
+  maxSpeed: spec.maxSpeed, maxReverse: spec.maxReverse,
+  accel: spec.accel, reverseAccel: spec.reverseAccel,
+  drag: spec.drag, brakeDamp: spec.brakeDamp,
+  wheelbase: spec.wheelbase, maxSteer: spec.maxSteer
+};
 
 let speed = 0;
 let heading = 0;
@@ -221,13 +199,15 @@ const Y_AXIS = new THREE.Vector3(0, 1, 0);
 // ------------------------------------------------------------
 // 6. 碰撞求解器
 // ------------------------------------------------------------
-const CAR_MASS = 35;
-const CAR_HALF_WIDTH = 1.17;
-const CAR_HALF_LENGTH = 1.85;
-const CAR_RADIUS = Math.sqrt(
+// 经典车默认碰撞参数；换车时由 syncVehiclePhysics() 按真实车宽 / 车长重算。
+// 这几个名字保留 let 是为了让所有求解器共用同一份真值，不存在新旧参数不一致。
+let CAR_MASS = 35;
+let CAR_HALF_WIDTH = 1.17;
+let CAR_HALF_LENGTH = 1.85;
+let CAR_RADIUS = Math.sqrt(
   CAR_HALF_WIDTH * CAR_HALF_WIDTH + (CAR_HALF_LENGTH / 2) * (CAR_HALF_LENGTH / 2)
 ) + 0.03;
-const CAR_CIRCLE_OFFSET = Math.sqrt(CAR_RADIUS * CAR_RADIUS - CAR_HALF_WIDTH * CAR_HALF_WIDTH);
+let CAR_CIRCLE_OFFSET = Math.sqrt(CAR_RADIUS * CAR_RADIUS - CAR_HALF_WIDTH * CAR_HALF_WIDTH);
 
 const COLLISION_ITERATIONS = 5;    // 每帧 5 次完整分离：站立 vs 倒地、倒地 vs 倒地全部覆盖
 const DRIVE_SUBSTEPS = 2;
@@ -248,6 +228,58 @@ const IMPACT_MIN_SPEED = 2.2;
 const IMPACT_COOLDOWN = 0.35;
 
 let impulseThisFrame = new Set();
+
+// 同步当前车型的 2-Circle 碰撞与驾驶手感参数。任何换车路径都必须走这里。
+function syncVehiclePhysics(s) {
+  const c = collisionFromSpec(s);
+  CAR_MASS = s.mass;
+  CAR_HALF_WIDTH = c.halfWidth;
+  CAR_HALF_LENGTH = c.halfLength;
+  CAR_RADIUS = c.radius;
+  CAR_CIRCLE_OFFSET = c.circleOffset;
+  drive = {
+    maxSpeed: s.maxSpeed, maxReverse: s.maxReverse,
+    accel: s.accel, reverseAccel: s.reverseAccel,
+    drag: s.drag, brakeDamp: s.brakeDamp,
+    wheelbase: s.wheelbase, maxSteer: s.maxSteer
+  };
+}
+syncVehiclePhysics(spec);
+
+// 原地换车：保留位置与朝向，重建车身 / 2-Circle 碰撞 / AO / 四轮暗斑，
+// 并给新车身一个压缩—回弹的弹簧 bounce（只作用于 bodyGroup，不抬轮）。
+let bounceT = -1;
+function switchVehicle(id) {
+  const next = getVehicleSpec(id);
+  if (next.id === vehicleId) { bounceT = 0; return; }
+  const px = car.position.x;
+  const pz = car.position.z;
+  const h = heading;
+  scene.remove(car);
+  for (const patch of wheelAO) { car.remove(patch); patch.geometry.dispose(); patch.material.dispose(); }
+  if (carAO) { car.remove(carAO); carAO.geometry.dispose(); carAO.material.dispose(); }
+
+  vehicleId = next.id;
+  spec = next;
+  vehicle = buildVehicle(spec, THREE);
+  car = vehicle.root;
+  body = vehicle.bodyGroup;
+  frontPivots = vehicle.frontPivots;
+  wheelPivots = vehicle.wheels;
+  spinners = vehicle.spinners;
+  taillights = vehicle.taillights;
+  car.position.set(px, 0, pz);
+  car.rotation.y = h;
+  scene.add(car);
+
+  syncVehiclePhysics(spec);
+  attachVehicleShadows();
+  verifyWheelGroundContact();
+  bodyPitch = 0; bodyPitchVel = 0; bodyRoll = 0; bodyRollVel = 0;
+  body.rotation.x = 0; body.rotation.z = 0;
+  bounceT = 0;
+  updateVehicleHud();
+}
 
 const frameImpact = { score: 0, totalLoss: 0, dirX: 0, dirZ: 0, front: 0, side: 0 };
 
@@ -659,6 +691,7 @@ camera.lookAt(lookAtTarget);
 function exitShowcase() {
   showcaseNode = null;
   showcaseDwell = 0;
+  if (vehiclePickerOpen) closeVehiclePicker();
 }
 
 function updateCamera(dt) {
@@ -690,10 +723,14 @@ function updateCamera(dt) {
 }
 
 function updateSunShadow() {
+  // 零延迟：只用 car 当前这一帧的精确 (x,z)，绝不跟随带 lerp 的相机，也不对光源做 lerp。
+  // 光源高度固定为 SUN_OFFSET.y（与车身颠簸无关，避免影子随避震上下漂）。
   sun.position.set(
-    car.position.x + SUN_OFFSET.x, car.position.y + SUN_OFFSET.y, car.position.z + SUN_OFFSET.z
+    car.position.x + SUN_OFFSET.x, SUN_OFFSET.y, car.position.z + SUN_OFFSET.z
   );
   sun.target.position.set(car.position.x, 0, car.position.z);
+  // 目标点在 render 之前必须立刻刷新世界矩阵，否则这一帧阴影相机还在用上一帧朝向。
+  sun.updateMatrixWorld();
   sun.target.updateMatrixWorld();
 }
 
@@ -758,6 +795,7 @@ function updateNodeCard(node) {
 
 function updateNodeProximity(dt) {
   const found = findActiveShowcase(car.position);
+  const inGarage = findActiveGarage(car.position);
   if (found !== activeNode) {
     activeNode = found;
     updateNodeCard(found);
@@ -766,8 +804,17 @@ function updateNodeProximity(dt) {
     });
   }
 
-  // 驶入停车框并停稳后，镜头才切到展示视角；一踩油门/方向键立刻切回驾驶视角
-  if (found && Math.abs(speed) < 1.4 && !modalOpen && !teleport) {
+  // 停稳后才进入展示视角；一踩油门/方向键立刻切回驾驶视角。
+  // GARAGE 停车框优先：切到 3/4 侧前方车库视角并弹出选车卡片。
+  const ready = Math.abs(speed) < 1.4 && !modalOpen && !teleport && !vehiclePickerOpen;
+  if (inGarage && ready) {
+    showcaseDwell += dt;
+    if (showcaseDwell > 0.4 && showcaseNode !== GARAGE_SPOT) {
+      showcaseNode = GARAGE_SPOT;
+      showcaseView = getGarageView();
+      openVehiclePicker(true);
+    }
+  } else if (found && ready) {
     showcaseDwell += dt;
     if (showcaseDwell > 0.4 && showcaseNode !== found) {
       showcaseNode = found;
@@ -775,7 +822,7 @@ function updateNodeProximity(dt) {
     }
   } else {
     showcaseDwell = 0;
-    if (found === null) exitShowcase();
+    if (!inGarage && found === null) exitShowcase();
   }
 }
 
@@ -825,9 +872,81 @@ document.querySelector('#btnModalNewTab').addEventListener('click', () => openIn
 document.querySelector('#btnModalClose').addEventListener('click', closePreview);
 document.querySelector('#modalBackdrop').addEventListener('click', closePreview);
 
+// ---------- 换车选车卡片（极简：色点 + 名称 + 一句话，无属性条） ----------
+const vehicleCard = document.querySelector('#vehicleCard');
+const vehicleList = document.querySelector('#vehicleList');
+const vehicleNameEl = document.querySelector('#vehicleName');
+const vehicleHintEl = document.querySelector('#vehicleHint');
+let vehiclePickerOpen = false;
+
+VEHICLES.forEach((v) => {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'vehicle-option';
+  btn.dataset.id = v.id;
+  const dot = document.createElement('span');
+  dot.className = 'vehicle-option__dot';
+  dot.style.background = v.dot;
+  const text = document.createElement('span');
+  text.className = 'vehicle-option__text';
+  const name = document.createElement('strong');
+  name.textContent = v.name;
+  const desc = document.createElement('small');
+  desc.textContent = v.desc;
+  text.append(name, desc);
+  btn.append(dot, text);
+  btn.addEventListener('click', () => {
+    switchVehicle(v.id);
+    vehicleHintEl.textContent = `已换上 ${getVehicleSpec(v.id).name} · 按 W 出发，或继续挑选`;
+  });
+  vehicleList.appendChild(btn);
+});
+
+function updateVehicleHud() {
+  const current = getVehicleSpec(vehicleId);
+  vehicleNameEl.textContent = current.name;
+  for (const btn of vehicleList.children) {
+    btn.classList.toggle('is-active', btn.dataset.id === vehicleId);
+  }
+}
+
+function openVehiclePicker(fromGarage) {
+  if (modalOpen) return;
+  vehiclePickerOpen = true;
+  speed = 0;
+  for (const k of handled) keys[k] = false;
+  vehicleCard.classList.add('is-visible');
+  vehicleHintEl.textContent = fromGarage
+    ? '已停入 GARAGE · 选一辆车，按 W 出发'
+    : '按 G 关闭 · 选一辆车直接换';
+  updateVehicleHud();
+}
+
+function closeVehiclePicker() {
+  vehiclePickerOpen = false;
+  vehicleCard.classList.remove('is-visible');
+}
+
+document.querySelector('#btnGarage').addEventListener('click', () => {
+  if (vehiclePickerOpen) closeVehiclePicker();
+  else openVehiclePicker(false);
+});
+document.querySelector('#btnVehicleResume').addEventListener('click', () => {
+  closeVehiclePicker();
+  exitShowcase();
+  for (const k of handled) keys[k] = false;
+});
+updateVehicleHud();
+
 window.addEventListener('keydown', (e) => {
   if (modalOpen) {
     if (e.code === 'Escape') { closePreview(); e.preventDefault(); }
+    return;
+  }
+  if (e.code === 'KeyG' && !e.repeat) {
+    if (vehiclePickerOpen) closeVehiclePicker();
+    else openVehiclePicker(false);
+    e.preventDefault();
     return;
   }
   if ((e.code === 'KeyE' || e.code === 'Enter') && activeNode && activeNode.status === 'published') {
@@ -851,6 +970,7 @@ function updateDriving(dt) {
     const e = u < 0.5 ? 2 * u * u : 1 - Math.pow(-2 * u + 2, 2) / 2;
     car.position.x = teleport.fromX + (teleport.toX - teleport.fromX) * e;
     car.position.z = teleport.fromZ + (teleport.toZ - teleport.fromZ) * e;
+    car.position.y = 0;   // 传送也严格贴地，绝不抬升整车
     car.rotation.y = heading;
     if (teleport.t >= 1) teleport = null;
     return;
@@ -866,18 +986,18 @@ function updateDriving(dt) {
 
   if (throttle !== 0) {
     const opposing = speed !== 0 && Math.sign(speed) !== Math.sign(throttle);
-    const base = throttle > 0 ? ACCEL : REVERSE_ACCEL;
+    const base = throttle > 0 ? drive.accel : drive.reverseAccel;
     speed += throttle * base * (opposing ? 2.2 : 1) * dt;
   }
-  speed *= Math.exp(-DRAG * dt);
-  if (keys.Space) speed *= Math.exp(-BRAKE_DAMP * dt);
-  speed = clamp(speed, -MAX_REVERSE, MAX_SPEED);
+  speed *= Math.exp(-drive.drag * dt);
+  if (keys.Space) speed *= Math.exp(-drive.brakeDamp * dt);
+  speed = clamp(speed, -drive.maxReverse, drive.maxSpeed);
   if (Math.abs(speed) < 0.02) speed = 0;
 
-  const steerLimit = MAX_STEER / (1 + Math.abs(speed) * 0.06);
+  const steerLimit = drive.maxSteer / (1 + Math.abs(speed) * 0.06);
   const targetSteer = steerInput * steerLimit;
   steerAngle += (targetSteer - steerAngle) * (1 - Math.exp(-11 * dt));
-  if (speed !== 0) heading += (speed / WHEELBASE) * Math.tan(steerAngle) * dt;
+  if (speed !== 0) heading += (speed / drive.wheelbase) * Math.tan(steerAngle) * dt;
 
   forward.set(Math.sin(heading), 0, Math.cos(heading));
   impulseThisFrame.clear();
@@ -900,7 +1020,7 @@ function updateDriving(dt) {
   const clampedX = x !== car.position.x;
   const clampedZ = z !== car.position.z;
   if (clampedX || clampedZ) {
-    car.position.set(x, car.position.y, z);
+    car.position.set(x, 0, z);
     let nx = clampedX ? (x > 0 ? -1 : 1) : 0;
     let nz = clampedZ ? (z > 0 ? -1 : 1) : 0;
     const len = Math.hypot(nx, nz) || 1;
@@ -928,9 +1048,21 @@ function updateDriving(dt) {
 
   applyFrameImpact();
   updateBodySuspension(dt, throttle);
+  // 换车弹簧落地位移：只作用于 bodyGroup，车轮始终贴地，整车 y 恒为 0。
+  if (bounceT >= 0) {
+    bounceT += dt;
+    body.position.y = 0.38 * Math.exp(-6.5 * bounceT) * Math.cos(14 * bounceT);
+    if (bounceT > 1.4) { bounceT = -1; body.position.y = 0; }
+  }
+  // 刹车 / 倒车时尾灯亮起
+  const braking = keys.Space || throttle < 0;
+  for (const lamp of taillights) lamp.material.emissiveIntensity = braking ? 1.7 : 0.55;
+  // 只有 body（车身外壳）绕车底轴心做 pitch/roll；4 个轮 pivot 是 car 的独立子节点，
+  // 不受避震影响，最低点恒为 y=0。整车高度锁死在地面，颠簸不抬轮。
+  car.position.y = 0;
   car.rotation.y = heading;
   for (const pivot of frontPivots) pivot.rotation.y = steerAngle;
-  const spinDelta = (speed / WHEEL_RADIUS) * dt;
+  const spinDelta = (speed / spec.wheelRadius) * dt;
   for (const spinner of spinners) spinner.rotation.x += spinDelta;
 }
 
@@ -943,6 +1075,10 @@ function animate() {
   updateNodeProximity(dt);
   updateShowcases();
   updateCamera(dt);
+  // 所有移动/转向/碰撞修正都已完成：先把 car 整棵子树（含车底 AO 与四轮暗斑）
+  // 的世界矩阵一次性刷到最新，再同步平行光。阴影贴片与车轮共用同一帧矩阵，
+  // 不存在跨帧 lerp，也不存在"车先动、影子后动"的 1 帧延迟。
+  car.updateMatrixWorld(true);
   updateSunShadow();
   updateHud(dt);
   renderer.render(scene, camera);

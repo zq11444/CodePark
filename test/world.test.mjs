@@ -1,6 +1,7 @@
 // 世界几何运行时测试：用真实 Three.js 验证字体资源、矢量挤出、公路平滑性与停车框避让。
 import * as THREE from '../vendor/three.module.js';
 import { TIMELINE_NODES, SITE_TITLE } from '../projects.js';
+import { VEHICLES, getVehicleSpec, buildVehicle, collisionFromSpec } from '../vehicles.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -159,8 +160,10 @@ check('board registers one full-width static AABB from real world bounds',
   /ctx\.registerStaticBox\(/.test(showSrc) &&
   /new THREE\.Box3\(\)\.setFromObject\(group\)/.test(showSrc) &&
   /group\.updateMatrixWorld\(true\)/.test(showSrc));
+// 只看展板部分：车库的钢柱是刻意注册圆形静态碰撞的，不应混为一谈
+const boardSrc = showSrc.slice(0, showSrc.indexOf('export const GARAGE_X'));
 check('no per-post circle collision remains on showcases',
-  !/registerStaticPedestal/.test(showSrc));
+  !/registerStaticPedestal/.test(boardSrc));
 check('both published and coming-soon boards get the static AABB',
   /published \? 'showcase' : 'showcase_soon'/.test(showSrc));
 const mainSrc = read('main.js');
@@ -390,6 +393,190 @@ check('stone speckles are neutral gray',
   /rgba\(96,96,104/.test(statueSrc) && !/rgba\(58,64,72/.test(statueSrc));
 check('sculpture sits beside START roundabout, off the road',
   constNum('SCULPT_Z') < 0 && constNum('SCULPT_X') > 0);
+
+// ---------- 10. 小车贴地与零延迟阴影 ----------
+function fnFrom(src, name) {
+  const m = new RegExp(`\\b(?:export\\s+)?function\\s+${name}\\s*\\(`).exec(src);
+  if (!m) throw new Error(`missing function: ${name}`);
+  const b = src.indexOf('{', m.index);
+  let depth = 0, inStr = null, lineC = false, blockC = false;
+  for (let k = b; k < src.length; k++) {
+    const c = src[k], n = src[k + 1];
+    if (lineC) { if (c === '\n') lineC = false; continue; }
+    if (blockC) { if (c === '*' && n === '/') { blockC = false; k++; } continue; }
+    if (inStr) { if (c === '\\') { k++; continue; } if (c === inStr) inStr = null; continue; }
+    if (c === '/' && n === '/') { lineC = true; k++; continue; }
+    if (c === '/' && n === '*') { blockC = true; k++; continue; }
+    if (c === '"' || c === "'" || c === '`') { inStr = c; continue; }
+    if (c === '{') depth++;
+    else if (c === '}') { depth--; if (depth === 0) return src.slice(m.index, k + 1).replace(/^export\s+/, ''); }
+  }
+  throw new Error(`unbalanced function: ${name}`);
+}
+const approx = (a, b, eps = 1e-6) => Math.abs(a - b) <= eps;
+
+// 四款车逐辆用真实 Three.js 装配，直接量四个轮子的世界最低点
+const builtCars = VEHICLES.map((s) => ({ spec: s, v: buildVehicle(s, THREE) }));
+check('four distinct vehicle specs are exported',
+  VEHICLES.length === 4 && new Set(VEHICLES.map((s) => s.id)).size === 4 &&
+  VEHICLES.every((s) => s.width > 0 && s.length > 0 && s.wheelRadius > 0 &&
+    s.wheelOffsets.length === 4 && s.name && s.desc && s.dot));
+let wheelGroundOK = true, wheelMountOK = true, bodyShadowOK = true, tailOK = true;
+const wheelBottoms = [];
+for (const { spec: s, v } of builtCars) {
+  v.root.updateMatrixWorld(true);
+  if (v.wheels.length !== 4 || !v.wheels.every((p) => approx(p.position.y, s.wheelRadius))) wheelMountOK = false;
+  if (!v.bodyGroup || !v.root.children.includes(v.bodyGroup) ||
+      !v.wheels.every((p) => v.root.children.includes(p) && !v.bodyGroup.children.includes(p))) wheelMountOK = false;
+  for (const p of v.wheels) {
+    const bottom = new THREE.Box3().setFromObject(p).min.y;
+    wheelBottoms.push(bottom);
+    if (Math.abs(bottom) > 1e-6) wheelGroundOK = false;
+    if (p.children.length !== 2 || !p.children.every((c) => c.castShadow)) bodyShadowOK = false;
+  }
+  const meshes = v.bodyGroup.children.filter((c) => c.isMesh);
+  if (meshes.length < 8 || !meshes.every((m) => m.castShadow)) bodyShadowOK = false;
+  if (v.taillights.length < 2 ||
+      !v.taillights.every((m) => m.castShadow && m.material.emissiveIntensity !== undefined)) tailOK = false;
+}
+check('all four wheels pivot exactly at each vehicle wheelRadius', wheelMountOK);
+check(`every vehicle wheel bottom is exactly y=0.00 (${wheelBottoms.length} measured)`, wheelGroundOK);
+check('every vehicle body mesh and wheel/hub castShadow', bodyShadowOK);
+check('every vehicle has brake-lit taillights', tailOK);
+const classic = getVehicleSpec('classic');
+const sport = getVehicleSpec('sport');
+const offroad = getVehicleSpec('offroad');
+const camper = getVehicleSpec('camper');
+const cc = collisionFromSpec(classic);
+const legacyHW = Number(/CAR_HALF_WIDTH = ([\d.]+)/.exec(mainSrc)[1]);
+const legacyHL = Number(/CAR_HALF_LENGTH = ([\d.]+)/.exec(mainSrc)[1]);
+const legacyR = Math.hypot(legacyHW, legacyHL / 2) + 0.03;
+check('classic collision matches the legacy 2-Circle constants',
+  approx(cc.halfWidth, legacyHW) && approx(cc.halfLength, legacyHL) && approx(cc.radius, legacyR));
+check('four vehicles have distinct driving personalities',
+  sport.maxSpeed > classic.maxSpeed && sport.accel > classic.accel &&
+  offroad.mass > classic.mass && camper.length > classic.length);
+const yAssignments = [...mainSrc.matchAll(/car\.position\.y\s*=\s*([^;]+);/g)].map((m) => m[1].trim());
+check('car.position.y locked to 0 on every path',
+  yAssignments.length >= 2 && yAssignments.every((v) => v === '0'));
+check('suspension rotates only body shell, never the whole car',
+  /body\.rotation\.x = clamp\(bodyPitch/.test(mainSrc) &&
+  /body\.rotation\.z = clamp\(bodyRoll/.test(mainSrc) &&
+  !/car\.rotation\.[xz]/.test(mainSrc));
+
+check('sun bias=-0.0001 and normalBias cut to 0.002',
+  /sun\.shadow\.bias = -0\.0001;/.test(mainSrc) &&
+  /sun\.shadow\.normalBias = 0\.002;/.test(mainSrc));
+check('sun shadow camera tightened to ±45',
+  /const SUN_SHADOW_EXTENT = 45;/.test(mainSrc) &&
+  /sun\.shadow\.camera\.left = -SUN_SHADOW_EXTENT;/.test(mainSrc));
+check('sun follows exact car position without lerp',
+  /sun\.position\.set\(\s*car\.position\.x \+ SUN_OFFSET\.x, SUN_OFFSET\.y, car\.position\.z \+ SUN_OFFSET\.z\s*\)/.test(mainSrc) &&
+  /sun\.target\.position\.set\(car\.position\.x, 0, car\.position\.z\)/.test(mainSrc));
+check('car matrix refreshed before sun sync, both before render',
+  /car\.updateMatrixWorld\(true\);\s*\n\s*updateSunShadow\(\);/.test(mainSrc) &&
+  /updateSunShadow\(\);\s*\n\s*updateHud\(dt\);\s*\n\s*renderer\.render/.test(mainSrc));
+
+// 用真实 Three.js 实例化贴地阴影，量宽度/高度/透明度/位置
+const savedDoc = globalThis.document;
+globalThis.document = {
+  createElement() {
+    return {
+      width: 0, height: 0,
+      getContext() {
+        return {
+          fillStyle: '', fillRect() {}, beginPath() {}, arc() {}, fill() {},
+          translate() {}, scale() {},
+          createRadialGradient() { return { addColorStop() {} }; }
+        };
+      }
+    };
+  }
+};
+(0, eval)(
+  'const THREE = globalThis.__THREE;\n' +
+  'let carContactTexture = null; let wheelContactTexture = null;\n' +
+  `const WHEEL_CONTACT_Y = ${/export const WHEEL_CONTACT_Y = ([\d.]+)/.exec(envSrc)[1]};\n` +
+  ['getCarContactTexture', 'makeCarContactShadow', 'getWheelContactTexture', 'makeWheelContactShadows']
+    .map((n) => fnFrom(envSrc, n)).join('\n') + '\n' +
+  'globalThis.__shadowApi = { makeCarContactShadow, makeWheelContactShadows };'
+);
+const shadowApi = globalThis.__shadowApi;
+const carAO = shadowApi.makeCarContactShadow();
+const wheelAO = shadowApi.makeWheelContactShadows();
+globalThis.document = savedDoc;
+check(`car AO width covers both wheel outer edges (${carAO.geometry.parameters.width})`,
+  carAO.geometry.parameters.width >= 2 * (1.02 + 0.15) &&
+  carAO.geometry.parameters.height >= 2 * (1.1 + 0.4));
+check('car AO is ground-hugging and depth-safe',
+  approx(carAO.position.y, 0.018) && carAO.material.depthWrite === false &&
+  carAO.material.polygonOffset === true);
+check('four wheel AO patches sit under the four wheels at y=0.015',
+  wheelAO.length === 4 && classic.wheelOffsets.every(([x, z]) => wheelAO.some((w) =>
+    approx(w.position.x, x) && approx(w.position.z, z) && approx(w.position.y, 0.015))));
+check('wheel AO patches are dark, soft and depth-safe',
+  wheelAO.every((w) => w.material.opacity >= 0.45 && w.material.opacity <= 0.55 &&
+    w.material.depthWrite === false && w.material.polygonOffset &&
+    w.material.transparent && w.renderOrder > carAO.renderOrder));
+// 换车时阴影按真实车型重新生成：大脚越野的 AO 与轮斑必须跟着变大
+const bigAO = shadowApi.makeCarContactShadow(offroad.aoWidth, offroad.aoLength);
+const bigWheelAO = shadowApi.makeWheelContactShadows(offroad.wheelOffsets, offroad.wheelRadius);
+check('AO patches scale with the selected vehicle',
+  bigAO.geometry.parameters.width === offroad.aoWidth &&
+  bigAO.geometry.parameters.height === offroad.aoLength &&
+  bigWheelAO.length === 4 &&
+  bigWheelAO.every((w) => approx(w.geometry.parameters.width, offroad.wheelRadius * 2.9)) &&
+  offroad.wheelOffsets.every(([x, z]) => bigWheelAO.some((w) =>
+    approx(w.position.x, x) && approx(w.position.z, z))));
+const shadowBlock = envSrc.slice(
+  envSrc.indexOf('export function makeCarContactShadow'), envSrc.indexOf('export const roadSamples')
+);
+check('AO patches are attached to car root, not scene',
+  !/scene\.add\(/.test(shadowBlock) &&
+  /carAO = makeCarContactShadow\(spec\.aoWidth, spec\.aoLength\);\s*\n\s*car\.add\(carAO\);/.test(mainSrc) &&
+  /for \(const patch of wheelAO\) car\.add\(patch\)/.test(mainSrc));
+check('switchVehicle rebuilds collision params, AO and wheel patches',
+  /syncVehiclePhysics\(spec\);\s*\n\s*attachVehicleShadows\(\);\s*\n\s*verifyWheelGroundContact\(\);/.test(mainSrc) &&
+  /car\.remove\(patch\); patch\.geometry\.dispose\(\); patch\.material\.dispose\(\)/.test(mainSrc));
+check('no per-frame manual contact-shadow sync remains', !/updateCarContactShadow/.test(mainSrc));
+
+// ---------- 11. GARAGE 车库场景与换车交互 ----------
+check('garage sits on the opposite grass, clear of road and sculpture',
+  /export const GARAGE_X = -19;/.test(showSrc) &&
+  /export const GARAGE_Z = -8;/.test(showSrc) &&
+  /PlaneGeometry\(14, 12\.4\)/.test(showSrc));
+check('garage has concrete pad, ground decal, dashed frame and nameplate',
+  /makeGarageGroundTexture/.test(showSrc) && /makeGarageLabelTexture/.test(showSrc) &&
+  /addGarageDashes\(cx, cz\)/.test(showSrc) && /TorusGeometry/.test(showSrc));
+check('garage posts and props register static collision',
+  /registerStaticPedestal\(x, z, 0\.4, 'garage_post'\)/.test(showSrc) &&
+  /registerStaticPedestal\(x, z, 0\.55, 'garage_tires'\)/.test(showSrc));
+(0, eval)(
+  'const GARAGE_X = -19; const GARAGE_Z = -8;\n' +
+  'const GARAGE_HALF_W = 3.2; const GARAGE_HALF_D = 4.8;\n' +
+  'const GARAGE_SPOT = { id: "garage" };\n' +
+  fnFrom(showSrc, 'findActiveGarage') + '\n' +
+  'globalThis.__garageApi = { findActiveGarage };'
+);
+const garageApi = globalThis.__garageApi;
+check('garage parking box detects its center and rejects outside points',
+  garageApi.findActiveGarage({ x: -19, z: -8 }) !== null &&
+  garageApi.findActiveGarage({ x: -19 + 3.1, z: -8 + 4.7 }) !== null &&
+  garageApi.findActiveGarage({ x: 0, z: 0 }) === null &&
+  garageApi.findActiveGarage({ x: -19 + 4, z: -8 }) === null);
+check('main.js builds garage, switches camera and syncs vehicle on select',
+  /buildGarage\(worldCtx\)/.test(mainSrc) &&
+  /showcaseView = getGarageView\(\)/.test(mainSrc) &&
+  /findActiveGarage\(car\.position\)/.test(mainSrc) &&
+  /switchVehicle\(v\.id\)/.test(mainSrc));
+check('G key and garage button open the minimal vehicle picker',
+  /e\.code === 'KeyG'/.test(mainSrc) &&
+  /#btnGarage/.test(mainSrc) &&
+  /vehicle-card__list/.test(read('index.html')) &&
+  !/stat|bar|progress/.test(/<section class="vehicle-card"[\s\S]*?<\/section>/.exec(read('index.html'))?.[0] || ''));
+check('switch bounce animates bodyGroup only',
+  /body\.position\.y = 0\.38 \* Math\.exp\(-6\.5 \* bounceT\)/.test(mainSrc) &&
+  /car\.position\.y = 0;/.test(mainSrc));
 
 const summary = `\n===== ${pass} PASS / ${fail} FAIL =====`;
 console.log(lines.concat(summary).join('\n') + '\n');

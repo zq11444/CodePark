@@ -185,6 +185,99 @@ export function makeContactShadow(x, z, radius, opacity = 0.3) {
   return patch;
 }
 
+// 车底贴合阴影（AO）专用纹理：中心深灰 → 边缘完全透明的柔和椭圆。
+// 用非均匀缩放的圆角矩形渐变，比圆形贴片更贴合车身长条形轮廓。
+let carContactTexture = null;
+function getCarContactTexture() {
+  if (carContactTexture) return carContactTexture;
+  const cv = document.createElement('canvas');
+  cv.width = 256;
+  cv.height = 256;
+  const ctx = cv.getContext('2d');
+  // 先画一个圆形径向渐变，再靠 canvas transform 拉成椭圆（长轴 = 车长方向）
+  ctx.translate(128, 128);
+  // 纯圆形柔和渐变；椭圆形状交给 PlaneGeometry 的非等比宽高，避免二次拉伸
+  const g = ctx.createRadialGradient(0, 0, 4, 0, 0, 124);
+  g.addColorStop(0.0, 'rgba(26,30,28,0.82)');
+  g.addColorStop(0.40, 'rgba(26,30,28,0.46)');
+  g.addColorStop(0.72, 'rgba(26,30,28,0.14)');
+  g.addColorStop(1.0, 'rgba(26,30,28,0)');
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.arc(0, 0, 124, 0, Math.PI * 2);
+  ctx.fill();
+  carContactTexture = new THREE.CanvasTexture(cv);
+  return carContactTexture;
+}
+
+// 车底零延迟接触阴影：贴在 y=0.018 的地面上，depthWrite=false + polygonOffset
+// 避免与柏油路（y=0.02）闪烁。返回后由调用方直接挂到 car 根节点——
+// 这样它和车轮共享同一个世界矩阵，不再需要每帧手动同步 (x,z)/朝向，彻底零延迟。
+// rotation.x=-π/2 后 width→车宽方向、height→车长方向。
+// 宽度 3.4 完整盖住左右车轮外缘（轮心 ±1.02 + 轮半厚 0.15 = ±1.17）；
+// 长度 4.1 覆盖前后轮接地范围（轮心 ±1.1 + 半径 0.4 = ±1.5）。
+export function makeCarContactShadow(width = 3.4, length = 4.1) {
+  const patch = new THREE.Mesh(
+    new THREE.PlaneGeometry(width, length),
+    new THREE.MeshBasicMaterial({
+      map: getCarContactTexture(), transparent: true, opacity: 0.66,
+      depthWrite: false, polygonOffset: true,
+      polygonOffsetFactor: -5, polygonOffsetUnits: -5, fog: false
+    })
+  );
+  patch.rotation.x = -Math.PI / 2;
+  patch.position.set(0, 0.018, 0);
+  patch.renderOrder = 7;
+  return patch; // 不进 scene：调用方 car.add(patch)
+}
+
+// 轮胎专属贴地暗斑纹理：核心比车底 AO 更深，边缘柔化到全透明。
+// 即使太阳从另一侧照、平行光阴影缩进轮底，暗斑也永远压住轮胎接地点。
+let wheelContactTexture = null;
+function getWheelContactTexture() {
+  if (wheelContactTexture) return wheelContactTexture;
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = 128;
+  const ctx = cv.getContext('2d');
+  const g = ctx.createRadialGradient(64, 64, 2, 64, 64, 62);
+  g.addColorStop(0.00, 'rgba(16,19,18,0.98)');
+  g.addColorStop(0.38, 'rgba(16,19,18,0.80)');
+  g.addColorStop(0.72, 'rgba(16,19,18,0.22)');
+  g.addColorStop(1.00, 'rgba(16,19,18,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 128, 128);
+  wheelContactTexture = new THREE.CanvasTexture(cv);
+  return wheelContactTexture;
+}
+
+// 四个轮胎正下方各一片局部 AO 暗斑。y=0.015 贴地，depthWrite=false +
+// 更强的 polygonOffset 保证压在柏油路（y=0.02）之上不闪烁。
+// 注意：不挂在会转向的前轮 pivot、也不挂在会点头的 body 子组上，
+// 四片都由调用方直接挂到 car 根，随车整体矩阵移动，任何速度下都是 0 延迟。
+export const WHEEL_CONTACT_Y = 0.015;
+export function makeWheelContactShadows(
+  wheelOffsets = [[1.02, 1.1], [-1.02, 1.1], [1.02, -1.1], [-1.02, -1.1]],
+  wheelRadius = 0.4
+) {
+  const patches = [];
+  const side = wheelRadius * 2.9;
+  for (const [x, z] of wheelOffsets) {
+    const patch = new THREE.Mesh(
+      new THREE.PlaneGeometry(side, side),
+      new THREE.MeshBasicMaterial({
+        map: getWheelContactTexture(), transparent: true, opacity: 0.5,
+        depthWrite: false, polygonOffset: true,
+        polygonOffsetFactor: -6, polygonOffsetUnits: -6, fog: false
+      })
+    );
+    patch.rotation.x = -Math.PI / 2;
+    patch.position.set(x, WHEEL_CONTACT_Y, z);
+    patch.renderOrder = 8;
+    patches.push(patch);
+  }
+  return patches;
+}
+
 // ------------------------------------------------------------
 // 统一柏油公路：一条连贯 ribbon + 起点/终点圆形环岛，不存在旧米色土路或断头路
 // ------------------------------------------------------------

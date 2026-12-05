@@ -45,7 +45,7 @@ function extractBetween(key, startMarker, endMarker) {
   return key.slice(i, j);
 }
 
-const constBlock = extractBetween(files.main, 'const CAR_MASS = 35;', 'let impulseThisFrame = new Set();');
+const constBlock = extractBetween(files.main, 'let CAR_MASS = 35;', 'let impulseThisFrame = new Set();');
 const frameBlock = extractBetween(files.main, 'const frameImpact = {', '};') + '};';
 
 const funcs = [

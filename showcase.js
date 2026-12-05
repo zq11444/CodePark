@@ -467,3 +467,189 @@ export function getShowcaseView(node) {
     lookAt: new THREE.Vector3(node.x, 3.4, node.z + 3.0)
   };
 }
+
+/* ============================================================
+ * 换车车库 GARAGE
+ * ------------------------------------------------------------
+ * 起点环岛另一侧（负 X 方向）的开阔草地，远离柏油公路与石雕字母。
+ * 深灰水泥平台 + 地面 GARAGE 丝印 + 虚线车位框 + 钢木龙门棚架，
+ * 四根立柱与轮胎堆注册静态碰撞体，车可以开进车位但不能穿柱。
+ * ============================================================ */
+export const GARAGE_X = -19;
+export const GARAGE_Z = -8;
+export const GARAGE_HALF_W = 3.2;
+export const GARAGE_HALF_D = 4.8;
+export const GARAGE_SPOT = { id: 'garage', title: 'GARAGE' };
+
+export function findActiveGarage(carPosition) {
+  if (Math.abs(carPosition.x - GARAGE_X) <= GARAGE_HALF_W &&
+      Math.abs(carPosition.z - GARAGE_Z) <= GARAGE_HALF_D) return GARAGE_SPOT;
+  return null;
+}
+
+// 3/4 侧前方展示视角：从 +X/+Z 斜上方看向车位里的车
+export function getGarageView() {
+  return {
+    position: new THREE.Vector3(GARAGE_X + 8.6, 3.8, GARAGE_Z + 10.4),
+    lookAt: new THREE.Vector3(GARAGE_X, 1.5, GARAGE_Z)
+  };
+}
+
+function makeGarageLabelTexture(renderer) {
+  const cv = document.createElement('canvas');
+  cv.width = 1024;
+  cv.height = 200;
+  const ctx = cv.getContext('2d');
+  ctx.fillStyle = '#2f3b42';
+  ctx.fillRect(0, 0, 1024, 200);
+  ctx.fillStyle = '#54e3c1';
+  ctx.fillRect(0, 0, 1024, 12);
+  ctx.fillRect(0, 188, 1024, 12);
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#f1faf6';
+  ctx.font = 'bold 118px "Segoe UI", Arial, sans-serif';
+  ctx.fillText('GARAGE', 512, 104);
+  return finishTexture(cv, renderer);
+}
+
+function makeGarageGroundTexture(renderer) {
+  const cv = document.createElement('canvas');
+  cv.width = 1024;
+  cv.height = 256;
+  const ctx = cv.getContext('2d');
+  ctx.clearRect(0, 0, 1024, 256);
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = 'rgba(245,247,243,0.82)';
+  ctx.font = 'bold 168px "Segoe UI", Arial, sans-serif';
+  ctx.fillText('GARAGE', 512, 132);
+  return finishTexture(cv, renderer);
+}
+
+function addGarageDashes(cx, cz) {
+  const mat = new THREE.MeshBasicMaterial({
+    color: 0xf2f5ef, transparent: true, opacity: 0.86, depthWrite: false,
+    polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4
+  });
+  const seg = 0.5;
+  const step = seg + 0.34;
+  for (let u = -GARAGE_HALF_W; u <= GARAGE_HALF_W; u += step) {
+    const len = Math.min(seg, GARAGE_HALF_W - u + seg);
+    for (const z of [-GARAGE_HALF_D, GARAGE_HALF_D]) {
+      const dash = new THREE.Mesh(new THREE.BoxGeometry(len, 0.015, 0.11), mat);
+      dash.position.set(cx + u + len / 2, 0.055, cz + z);
+      dash.renderOrder = 10;
+      targetScene.add(dash);
+    }
+  }
+  for (let u = -GARAGE_HALF_D; u <= GARAGE_HALF_D; u += step) {
+    const len = Math.min(seg, GARAGE_HALF_D - u + seg);
+    for (const x of [-GARAGE_HALF_W, GARAGE_HALF_W]) {
+      const dash = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.015, len), mat);
+      dash.position.set(cx + x, 0.055, cz + u + len / 2);
+      dash.renderOrder = 10;
+      targetScene.add(dash);
+    }
+  }
+}
+
+function addTireStack(ctx, x, z) {
+  const g = new THREE.Group();
+  const rubber = new THREE.MeshStandardMaterial({ color: 0x2d353c, roughness: 0.98, flatShading: true });
+  for (let i = 0; i < 3; i++) {
+    const tire = new THREE.Mesh(new THREE.TorusGeometry(0.36, 0.15, 8, 14), rubber);
+    tire.rotation.x = -Math.PI / 2;
+    tire.rotation.z = i * 0.4;
+    tire.position.y = 0.16 + i * 0.26;
+    tire.castShadow = true;
+    g.add(tire);
+  }
+  g.position.set(x, 0, z);
+  ctx.scene.add(g);
+  ctx.registerStaticPedestal(x, z, 0.55, 'garage_tires');
+  ctx.makeContactShadow(x, z, 0.8, 0.34);
+}
+
+export function buildGarage(ctx) {
+  targetScene = ctx.scene;
+  const cx = GARAGE_X;
+  const cz = GARAGE_Z;
+
+  // 深灰水泥平台：稍高于草地，低于柏油路，不产生闪烁
+  const platform = new THREE.Mesh(
+    new THREE.PlaneGeometry(14, 12.4),
+    new THREE.MeshStandardMaterial({ color: 0x4d545a, roughness: 0.96, metalness: 0 })
+  );
+  platform.rotation.x = -Math.PI / 2;
+  platform.position.set(cx, 0.012, cz);
+  platform.receiveShadow = true;
+  ctx.scene.add(platform);
+
+  // 地面丝印 GARAGE
+  const groundText = new THREE.Mesh(
+    new THREE.PlaneGeometry(7.2, 1.8),
+    new THREE.MeshBasicMaterial({
+      map: makeGarageGroundTexture(ctx.renderer), transparent: true, depthWrite: false,
+      polygonOffset: true, polygonOffsetFactor: -5, polygonOffsetUnits: -5
+    })
+  );
+  groundText.rotation.x = -Math.PI / 2;
+  groundText.position.set(cx, 0.04, cz + 4.35);
+  groundText.renderOrder = 11;
+  ctx.scene.add(groundText);
+
+  addGarageDashes(cx, cz);
+
+  // 钢木混合龙门棚：四根钢立柱 + 木横梁 + 顶部木条 + GARAGE 铭牌
+  const steel = new THREE.MeshStandardMaterial({ color: 0x39434a, roughness: 0.55, metalness: 0.32 });
+  const wood = new THREE.MeshStandardMaterial({ color: 0xa67a4f, roughness: 0.85 });
+  const postH = 4.4;
+  for (const sx of [-1, 1]) {
+    for (const sz of [-1, 1]) {
+      const x = cx + sx * 5.2;
+      const z = cz + sz * 4.6;
+      const post = new THREE.Mesh(new THREE.BoxGeometry(0.42, postH, 0.42), steel);
+      post.position.set(x, postH / 2, z);
+      post.castShadow = true;
+      post.receiveShadow = true;
+      ctx.scene.add(post);
+      ctx.registerStaticPedestal(x, z, 0.4, 'garage_post');
+      ctx.makeContactShadow(x, z, 0.75, 0.32);
+    }
+  }
+  for (const sz of [-1, 1]) {
+    const beam = new THREE.Mesh(new THREE.BoxGeometry(11.2, 0.3, 0.34), wood);
+    beam.position.set(cx, postH + 0.15, cz + sz * 4.6);
+    beam.castShadow = true;
+    ctx.scene.add(beam);
+  }
+  for (let i = 0; i < 7; i++) {
+    const slat = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.12, 9.6), wood);
+    slat.position.set(cx - 4.8 + i * 1.6, postH + 0.36, cz);
+    slat.castShadow = true;
+    ctx.scene.add(slat);
+  }
+  const sign = new THREE.Mesh(
+    new THREE.PlaneGeometry(5.4, 1.05),
+    new THREE.MeshBasicMaterial({
+      map: makeGarageLabelTexture(ctx.renderer), side: THREE.DoubleSide, toneMapped: false
+    })
+  );
+  sign.position.set(cx, postH + 0.36, cz + 4.82);
+  sign.renderOrder = 12;
+  ctx.scene.add(sign);
+
+  // 装饰：两摞小轮胎 + 红色工具箱（都在平台边缘外侧，不挡进出车位）
+  addTireStack(ctx, cx - 6.5, cz - 3.0);
+  addTireStack(ctx, cx - 6.5, cz - 1.7);
+  const toolbox = new THREE.Mesh(
+    new THREE.BoxGeometry(1.1, 0.72, 0.7),
+    new THREE.MeshStandardMaterial({ color: 0xd9503f, roughness: 0.6, metalness: 0.08 })
+  );
+  toolbox.position.set(cx + 6.2, 0.36, cz + 3.5);
+  toolbox.castShadow = true;
+  ctx.scene.add(toolbox);
+  ctx.registerStaticPedestal(cx + 6.2, cz + 3.5, 0.6, 'garage_toolbox');
+  ctx.makeContactShadow(cx + 6.2, cz + 3.5, 0.85, 0.3);
+}

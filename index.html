@@ -39,6 +39,10 @@
         <span class="hud__keys"><kbd class="kbd--wide">Space</kbd></span>
         <span class="hud__label">刹车</span>
       </div>
+      <div class="hud__row hud__row--garage">
+        <button class="hud__garage" id="btnGarage" type="button">换车 <kbd>G</kbd></button>
+        <span class="hud__label">或开进 GARAGE 车库</span>
+      </div>
     </div>
 
     <!-- 极简仪表 -->
@@ -61,6 +65,19 @@
         <button class="btn btn--ghost" id="btnResume">继续驾驶</button>
       </div>
       <div class="node-card__hint" id="nodeHint">该项目正在施工中，敬请期待</div>
+    </section>
+
+    <!-- 换车选车卡片：色点 + 名称 + 一句风格描述，无属性条 -->
+    <section class="vehicle-card" id="vehicleCard" aria-live="polite">
+      <div class="vehicle-card__head">
+        <div>
+          <div class="vehicle-card__tag">GARAGE · 选择座驾</div>
+          <h2 class="vehicle-card__title" id="vehicleName">经典红小车</h2>
+        </div>
+        <button class="vehicle-card__close" id="btnVehicleResume" type="button" aria-label="继续驾驶">继续驾驶</button>
+      </div>
+      <div class="vehicle-card__list" id="vehicleList"></div>
+      <div class="vehicle-card__hint" id="vehicleHint"></div>
     </section>
 
     <!-- Iframe 预览模态框 -->
