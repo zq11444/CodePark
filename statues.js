@@ -28,6 +28,9 @@ const GAP = 0.95;          // 字母之间留出空隙，站立时互不紧贴
 const SPACE_W = 1.7;
 const SCULPT_X = 18;       // 起点环岛旁侧草地开阔处，整排避开公路出口
 const SCULPT_Z = -8;
+// 开局相机在 -Z 朝 +Z 看（屏幕右 = -X）。整排绕中心转 180°，
+// 让字母正面朝向相机，且从左到右正常拼出 CODEPARK。
+export const SCULPT_YAW = Math.PI;
 
 // 含明显圆弧的字母：OBB 可略微收紧，避免弧形外缘留下"空气角"
 const ROUND_GLYPHS = new Set(['B', 'C', 'D', 'G', 'J', 'O', 'P', 'Q', 'R', 'S', 'U']);
@@ -226,13 +229,16 @@ function createLetters(ctx, font) {
     const item = items[i];
     const advance = advanceFor(item);
     if (item) {
-      const charX = cursor + item.w / 2;
+      // 排版镜像到 SCULPT_X 另一侧：世界 +X 在开局屏幕上是左侧，
+      // 因此让字母在 +X 递减方向排列，才能从左到右读出 CODEPARK。
+      const charX = 2 * SCULPT_X - (cursor + item.w / 2);
       const { w, h, d, sXY, sZ } = item;
 
       // root 负责平移/转向；非等比缩放放在旋转铰链【内部】，
       // 这样倒地时是纯旋转，不会被父级缩放剪切成变形的长条。
       const root = new THREE.Group();
       root.position.set(charX, 0, SCULPT_Z);
+      root.rotation.y = SCULPT_YAW;   // 正面朝向开局相机，避免读到镜像的 KRAPEDOC
       const pivot = new THREE.Group();
       pivot.position.z = d / 2;
       const content = new THREE.Group();
@@ -259,7 +265,7 @@ function createLetters(ctx, font) {
         vx: 0, vz: 0, mass: 18,
         tiltX: 0, tiltZ: 0, tiltVelX: 0, tiltVelZ: 0,
         isFallen: false, fallAngle: 0, fallVel: 0,
-        fallDirX: 0, fallDirZ: 0, spinY: 0, yaw: 0,
+        fallDirX: 0, fallDirZ: 0, spinY: 0, yaw: SCULPT_YAW,
         homeX: charX, homeZ: SCULPT_Z,
         shadow, shadowBase: 0.26,
         box: new THREE.Box3()

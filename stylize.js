@@ -26,6 +26,48 @@ const PALETTE = {
 };
 
 // ------------------------------------------------------------
+// P2-2：三档氛围配置。sunset 的数值严格取自 P0 运行时真值，
+// 因此 setStylizeMood('sunset') 能把 shader / 光照 / 雾 / 天空完全还原回 P0。
+// day / night 只改颜色与强度，不碰任何 shader 注入点与几何，P0 链路零风险。
+// ------------------------------------------------------------
+export const MOODS = {
+  day: {
+    label: '晴昼',
+    lightColor: 0xfff4e0, shadowTint: 0x8fa2c4, groundTint: 0x9fb56e,
+    ambient: 0xc8d9f0, ambientStrength: 0.24, bounceStrength: 0.34,
+    sunColor: 0xfff4e0, sunIntensity: 1.5, sunOffset: [42, 38, 22],
+    fog: 0xbcd8e8, fogNear: 95, fogFar: 300, background: 0x9fc8e8, exposure: 1.0,
+    headlight: 0, lamp: 0,
+    ambientLight: 0.42, hemiSky: 0xdcecff, hemiGround: 0x8fa87c, hemiIntensity: 0.9,
+    sky: { top: '#3f7bc4', upper: '#79ace0', mid: '#b7d8ef', warm: '#e6f2f8', horizon: 0xcfe9f7, glow: 'rgba(255, 244, 210, 0.14)' }
+  },
+  sunset: {
+    label: '傍晚',
+    // lightColor 与 sun.color 同值：updateStylize 每帧用 sun.color 覆盖 uLightColor，
+    // 保持两者一致才能让 setStylizeMood('sunset') 精确还原 P0 的运行时表现。
+    lightColor: 0xffe0c0, shadowTint: 0x5f6c9e, groundTint: 0x7d8a52,
+    ambient: 0x8090c0, ambientStrength: 0.18, bounceStrength: 0.30,
+    sunColor: 0xffe0c0, sunIntensity: 1.25, sunOffset: [40, 15, 22],
+    fog: 0xdd9f8a, fogNear: 70, fogFar: 240, background: 0x57608f, exposure: 1.02,
+    headlight: 0.25, lamp: 0.18,
+    ambientLight: 0.32, hemiSky: 0xffd9a8, hemiGround: 0x7a8f96, hemiIntensity: 0.78,
+    sky: { top: '#2c3a63', upper: '#4e5583', mid: '#8a7a9b', warm: '#cf8f93', horizon: 0xf0a978, glow: 'rgba(255, 206, 150, 0.22)' }
+  },
+  night: {
+    label: '夜色',
+    lightColor: 0x9db2e2, shadowTint: 0x2e3860, groundTint: 0x3e4a70,
+    ambient: 0x4a5a90, ambientStrength: 0.20, bounceStrength: 0.20,
+    sunColor: 0xa8bce8, sunIntensity: 0.55, sunOffset: [-32, 30, -18],
+    fog: 0x243056, fogNear: 55, fogFar: 200, background: 0x121a30, exposure: 1.10,
+    headlight: 1.0, lamp: 1.0,
+    ambientLight: 0.14, hemiSky: 0x4a5a90, hemiGround: 0x1e2742, hemiIntensity: 0.35,
+    sky: { top: '#080d1f', upper: '#141d3d', mid: '#26315c', warm: '#3a4878', horizon: 0x46588c, glow: 'rgba(150, 180, 255, 0.16)' }
+  }
+};
+
+let currentMood = 'sunset';
+
+// ------------------------------------------------------------
 // 2. 共享 uniform（所有材质共用同一组对象，每帧只更新一次）
 // ------------------------------------------------------------
 const uniforms = {
@@ -39,7 +81,22 @@ const uniforms = {
   uAmbientColor:    { value: PALETTE.ambient.clone() },
   uAmbientStrength: { value: 0.18 },
   uTermLow:         { value: PALETTE.termLow },
-  uTermHigh:        { value: PALETTE.termHigh }
+  uTermHigh:        { value: PALETTE.termHigh },
+  // P3：像素级夜灯。位置由 main.js 每帧从真实车灯 Mesh / 灯头世界坐标注入，
+  // 不再依赖任何贴地 PlaneGeometry，因此彻底不存在穿模与硬边贴纸感。
+  uHeadlightPosL:   { value: new THREE.Vector3() },
+  uHeadlightPosR:   { value: new THREE.Vector3() },
+  uHeadlightDir:    { value: new THREE.Vector3(0, 0, 1) },
+  uHeadlightStrength: { value: 0 },
+  uLamps:           { value: Array.from({ length: 12 }, () => new THREE.Vector4()) }
+};
+
+const LAMP_SLOTS = 12;
+
+// P2-1：风摆时间只在这里存一份，所有 wind 材质共享同一个 uniform 对象。
+// updateStylize 每帧累加 dt，不重新编译任何 shader。
+const windUniforms = {
+  uTime: { value: 0 }
 };
 
 // ------------------------------------------------------------
@@ -48,6 +105,50 @@ const uniforms = {
 const VERT_HEAD = /* glsl */`
 varying vec3 vStylWorldPos;
 varying vec3 vStylWorldNormal;
+`;
+
+// P2-1：仅 wind 材质追加的顶点声明。uTime 必须出现在顶点阶段，
+// 否则 begin_vertex 之后拿不到时间；片元阶段完全不需要它。
+const WIND_HEAD = /* glsl */`
+uniform float uTime;
+`;
+
+// P2-1 修复：行进草浪。注入点仍严格位于 #include <begin_vertex> 之后、
+// VERT_BODY 计算 vStylWorldPos 之前——风摆后的 transformed 会立刻参与
+// 世界坐标/世界法线计算，P0 硬边光影、冷紫阴影与假 GI 全部自动跟随。
+// 相位直接取 instanceMatrix[3].xz（实例在世界里的真实落点），
+// 形成斜向推进的正弦波；根部 y<=0.04 完全锁死，向上按二次方递增。
+const WIND_BODY = /* glsl */`
+{
+  vec2 worldXZ = vec2( 0.0 );
+  #ifdef USE_INSTANCING
+    worldXZ = ( modelMatrix * instanceMatrix[ 3 ] ).xz;
+  #else
+    worldXZ = ( modelMatrix[ 3 ] ).xz;
+  #endif
+
+  // 斜向推进的行进波 + 一层轻微高频阵风扰动。
+  float wave = sin( worldXZ.x * 0.16 + worldXZ.y * 0.11 - uTime * 2.6 );
+  wave += 0.16 * sin( uTime * 7.3 + worldXZ.x * 0.91 - worldXZ.y * 0.63 );
+
+  // 叶尖 0.65 处满幅，0.45 的短叶只摆约 45%，自然错落。
+  float tipT = clamp( ( position.y - 0.04 ) / 0.61, 0.0, 1.0 );
+  float bend = tipT * tipT;
+
+  // 顺风方向 (0.16, 0.11) 归一化。实例自带随机 Y 旋转，
+  // 先把世界风向投回实例局部，保证所有草都朝同一侧倒，而不是各转各的。
+  vec3 windWorld = normalize( vec3( 0.16, 0.0, 0.11 ) );
+  vec3 windLocal = windWorld;
+  #ifdef USE_INSTANCING
+    vec3 colX = instanceMatrix[ 0 ].xyz;
+    vec3 colZ = instanceMatrix[ 2 ].xyz;
+    float scaleSq = max( dot( colX, colX ), 0.0001 );
+    windLocal = vec3( dot( colX, windWorld ), 0.0, dot( colZ, windWorld ) ) / scaleSq;
+  #endif
+
+  transformed += windLocal * ( wave * 0.22 * bend );
+  transformed.y -= abs( wave ) * 0.045 * bend;
+}
 `;
 
 const VERT_BODY = /* glsl */`
@@ -81,6 +182,11 @@ uniform vec3  uAmbientColor;
 uniform float uAmbientStrength;
 uniform float uTermLow;
 uniform float uTermHigh;
+uniform vec3  uHeadlightPosL;
+uniform vec3  uHeadlightPosR;
+uniform vec3  uHeadlightDir;
+uniform float uHeadlightStrength;
+uniform vec4  uLamps[ 12 ];
 `;
 
 const FRAG_BODY = /* glsl */`
@@ -123,19 +229,95 @@ const FRAG_BODY = /* glsl */`
   // ---- 亮部：底色 × 暖阳；暗部：底色 × 冷紫 ----
   vec3 litCol  = baseColor * uLightColor * uLightIntensity;
   vec3 darkCol = baseColor * uShadowTint;
-  vec3 color   = mix( darkCol, litCol, lit );
+  vec3 shaded  = mix( darkCol, litCol, lit );
 
   // ---- 假 GI：朝上 + 贴近地面 → 吃到草地反弹的绿光 ----
   // 只在"没被阳光直射"的部分生效（乘以 1.0 - lit*0.7）：
   // 若不加这个权重，整片地面会被均匀提亮，草纹细节全部糊掉（实测踩过）。
   float upness  = clamp( N.y, 0.0, 1.0 );
   float nearGnd = clamp( 1.0 - max( vStylWorldPos.y, 0.0 ) / uBounceHeight, 0.0, 1.0 );
-  color += baseColor * uGroundTint * upness * nearGnd * ( 1.0 - lit * 0.7 ) * uBounceStrength;
+  shaded += baseColor * uGroundTint * upness * nearGnd * ( 1.0 - lit * 0.7 ) * uBounceStrength;
 
   // ---- 环境项（替代被本模型忽略的 AmbientLight / HemisphereLight）----
-  color += baseColor * uAmbientColor * uAmbientStrength;
+  shaded += baseColor * uAmbientColor * uAmbientStrength;
 
-  // ---- 自发光必须加回：尾灯、展板 accent 全靠它（main.js 每帧改 emissiveIntensity）----
+  // ---- P3 像素级夜灯：双车灯 + 路灯，直接照在每一个真实表面上 ----
+  // 没有几何贴片，所以地面 / 路沿 / 标线 / 积木 / 树干 / 车顶都按同一套世界坐标受光，
+  // 柏油路面不可能再"盖住"光斑，也不存在任何矩形或梯形边界。
+  vec3 nightGlow = vec3( 0.0 );
+
+  if ( uHeadlightStrength > 0.001 ) {
+    vec2 fwd = normalize( uHeadlightDir.xz + vec2( 0.0001 ) );
+    vec2 sideAxis = vec2( -fwd.y, fwd.x );   // 车头横向轴：分离左右两束光
+    vec3 dL = vStylWorldPos - uHeadlightPosL;
+    vec3 dR = vStylWorldPos - uHeadlightPosR;
+    float rL = length( dL.xz );
+    float rR = length( dR.xz );
+
+    // projFwd > 0 的硬门槛：只有车头前方的表面吃光，车门外侧 / 车身后方一律不亮
+    float projL = dot( dL.xz, fwd );
+    float projR = dot( dR.xz, fwd );
+    float frontL = smoothstep( 0.0, 0.9, projL );
+    float frontR = smoothstep( 0.0, 0.9, projR );
+
+    // 宽柔光锥：cos 0.68~0.96 羽化，22 单位射程按 1.8 次幂衰减
+    float coneL = smoothstep( 0.68, 0.96, dot( normalize( dL.xz + vec2( 0.0001 ) ), fwd ) )
+                * pow( max( 0.0, 1.0 - rL / 22.0 ), 1.8 );
+    float coneR = smoothstep( 0.68, 0.96, dot( normalize( dR.xz + vec2( 0.0001 ) ), fwd ) )
+                * pow( max( 0.0, 1.0 - rR / 22.0 ), 1.8 );
+
+    // 近处双灯分离：横向偏离各自灯轴的近场降权，10 单位外锥体自然交叠成一片
+    float latL = dot( dL.xz, sideAxis );
+    float latR = dot( dR.xz, sideAxis );
+    float laneL = 1.0 - 0.5 * smoothstep( 0.35, 2.0, abs( latL ) ) * ( 1.0 - smoothstep( 3.0, 10.0, rL ) );
+    float laneR = 1.0 - 0.5 * smoothstep( 0.35, 2.0, abs( latR ) ) * ( 1.0 - smoothstep( 3.0, 10.0, rR ) );
+
+    // 灯头处平滑起光（不留断层空隙，也不在保险杠上糊成一坨）
+    float nearL = smoothstep( 0.10, 0.85, rL );
+    float nearR = smoothstep( 0.10, 0.85, rR );
+
+    // 立体受光：竖直面迎光更亮、背光保留夜色对比；朝上的地面保底柔和漫反射
+    float ndL = clamp( dot( N, normalize( vec3( -dL.x, max( 2.4, rL * 0.55 ), -dL.z ) ) ), 0.0, 1.0 );
+    float ndR = clamp( dot( N, normalize( vec3( -dR.x, max( 2.4, rR * 0.55 ), -dR.z ) ) ), 0.0, 1.0 );
+    float ground = clamp( N.y, 0.0, 1.0 );
+    float faceL = mix( 0.08 + 0.92 * ndL, 0.44 + 0.56 * ndL, ground );
+    float faceR = mix( 0.08 + 0.92 * ndR, 0.44 + 0.56 * ndR, ground );
+
+    // 暖白卤素色：按底色明度调制能量，避免纯白硬加在绿草上把它推成灰白
+    vec3 halogen = vec3( 1.0, 0.92, 0.76 );
+    float lum = dot( baseColor, vec3( 0.299, 0.587, 0.114 ) );
+    vec3 beamTint = halogen * ( 0.60 + 0.40 * smoothstep( 0.04, 0.55, lum ) );
+    float beam = coneL * nearL * faceL * frontL * laneL
+               + coneR * nearR * faceR * frontR * laneR;
+    nightGlow += beamTint * beam * uHeadlightStrength * 0.34;
+  }
+
+  // 路灯：xyz = 挑臂末端灯箱的世界坐标（灯头正下方），w = 当前氛围亮度。
+  // 主核半径 9.5 + 15.0 外晕双层叠加，边缘更柔、沿弯道连成连贯光带；中心压平不死白。
+  for ( int i = 0; i < 12; i++ ) {
+    vec4 lamp = uLamps[ i ];
+    if ( lamp.w > 0.001 ) {
+      vec2 delta = vStylWorldPos.xz - lamp.xz;
+      float r = length( delta );
+      float core = pow( max( 0.0, 1.0 - r / 9.5 ), 1.35 );
+      float halo = pow( max( 0.0, 1.0 - r / 15.0 ), 2.2 );
+      float radial = core * 0.60 + halo * 0.40;
+      float vert = clamp( 1.0 - abs( vStylWorldPos.y - lamp.y ) / 8.5, 0.0, 1.0 );
+      float nd = clamp( dot( N, normalize( vec3( -delta.x, 3.6, -delta.y ) ) ), 0.0, 1.0 );
+      float ground = clamp( N.y, 0.0, 1.0 );
+      float face = mix( 0.14 + 0.86 * nd, 0.44 + 0.56 * nd, ground );
+      float center = 0.80 + 0.20 * smoothstep( 0.0, 3.2, r );
+      nightGlow += vec3( 1.0, 0.72, 0.40 ) * radial * vert * face * center * lamp.w * 0.50;
+    }
+  }
+  shaded += nightGlow;
+
+  // ---- P1 HDR 预算：受光部分封顶 0.98，HDR (>1.0) 余量只留给真正的自发光 ----
+  // 没有这一步，白色石雕/车顶会被 litCol×1.25 推过 Bloom 阈值，造成全屏泛白。
+  // MeshBasicMaterial（天空穹顶、展板屏幕、AO 贴片）不走本 shader，颜色天然 ≤1，安全。
+  vec3 color = min( shaded, vec3( 0.98 ) );
+
+  // ---- 自发光在封顶之后相加：HDR 只属于灯，尾灯/展板灯条靠它越过 1.05 阈值 ----
   color += totalEmissiveRadiance;
 
   #ifdef OPAQUE
@@ -148,25 +330,42 @@ const FRAG_BODY = /* glsl */`
 // ------------------------------------------------------------
 // 5. 注入到单个材质
 // ------------------------------------------------------------
-export function stylizeMaterial(material) {
+export function stylizeMaterial(material, options = {}) {
   if (!material || !material.isMeshStandardMaterial) return material;
-  if (material.userData.__stylized) return material;
+  const wantWind = !!options.wind;
+
+  // P2-1 升级规则：
+  //  - 已风格化且已是 wind → 直接返回（stylizeScene 每帧/每次换车都会遍历，必须幂等）
+  //  - 已风格化但无 wind → 只有显式传 { wind: true } 才升级，绝不反向降级
+  //  - 未风格化 → 按本次选项创建
+  if (material.userData.__stylized) {
+    if (!wantWind || material.userData.__stylizeWind) return material;
+  }
   material.userData.__stylized = true;
+  material.userData.__stylizeWind = wantWind;
+
+  // begin_vertex 之后立刻风摆，随后才进入 VERT_BODY 算 vStylWorldPos。
+  // 这条顺序是硬约束：写反了草会按"未摆动"的世界坐标吃光影，和 P0 脱节。
+  const vertBody = wantWind
+    ? VERT_BODY.replace('#include <begin_vertex>', '#include <begin_vertex>\n' + WIND_BODY)
+    : VERT_BODY;
 
   material.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, uniforms);
+    if (wantWind) Object.assign(shader.uniforms, windUniforms);
 
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\n' + VERT_HEAD)
-      .replace('#include <begin_vertex>', VERT_BODY);
+      .replace('#include <common>', '#include <common>\n' + VERT_HEAD + (wantWind ? WIND_HEAD : ''))
+      .replace('#include <begin_vertex>', vertBody);
 
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', '#include <common>\n' + FRAG_HEAD)
       .replace('#include <opaque_fragment>', FRAG_BODY);
   };
 
-  // 独立缓存键：防止和未注入的默认程序共用编译缓存
-  material.customProgramCacheKey = () => 'codepark-stylized-v1';
+  // 独立缓存键：wind 变体必须和基础 P0 变体分开，否则 three 会复用旧程序。
+  const cacheKey = wantWind ? 'codepark-stylized-wind-v1' : 'codepark-stylized-v1';
+  material.customProgramCacheKey = () => cacheKey;
   material.needsUpdate = true;
   return material;
 }
@@ -192,7 +391,9 @@ export function stylizeScene(root) {
 // ------------------------------------------------------------
 // 7. 每帧同步灯光（只改 uniform，不重新编译）
 // ------------------------------------------------------------
-export function updateStylize(sun) {
+export function updateStylize(sun, dt = 0) {
+  // 风摆时钟与灯光同步推进：dt 缺省 0 时保持静止，兼容旧调用点。
+  if (Number.isFinite(dt) && dt > 0) windUniforms.uTime.value += dt;
   if (!sun) return;
   uniforms.uLightIntensity.value = sun.intensity;
   uniforms.uLightColor.value.copy(sun.color);
@@ -200,4 +401,77 @@ export function updateStylize(sun) {
     .copy(sun.position)
     .sub(sun.target.position)
     .normalize();
+}
+
+// 风线与草浪共用同一个时钟，避免出现"草在动、风线不动"的割裂感。
+export function getWindTime() {
+  return windUniforms.uTime.value;
+}
+
+// P3：把真实车灯 / 灯头的世界坐标写进共享 uniform。只改数值，不重新编译 shader。
+// lamps 每项为 { x, y, z, w }，w 是该灯当前氛围亮度；最多取 12 盏。
+export function updateNightLighting(state) {
+  if (!state) return;
+  if (state.headL) uniforms.uHeadlightPosL.value.copy(state.headL);
+  if (state.headR) uniforms.uHeadlightPosR.value.copy(state.headR);
+  if (state.dir) uniforms.uHeadlightDir.value.copy(state.dir);
+  if (Number.isFinite(state.strength)) uniforms.uHeadlightStrength.value = state.strength;
+  if (Array.isArray(state.lamps)) {
+    for (let i = 0; i < LAMP_SLOTS; i++) {
+      const src = state.lamps[i];
+      const dst = uniforms.uLamps.value[i];
+      if (src) dst.set(src.x, src.y, src.z, Number.isFinite(src.w) ? src.w : 0);
+      else dst.set(0, 0, 0, 0);
+    }
+  }
+}
+
+// ------------------------------------------------------------
+// 8. P2-2：氛围切换。只改 uniform / 灯光 / 雾 / 天空的色值，
+//    绝不触碰 shader 注入链，所以 sunset 能精确还原 P0。
+//    ctx 由 main.js 注入（sun / scene / renderer / ambient / hemi / sky），
+//    缺省时仅更新共享 uniform —— Node 单测无需 DOM 也能验证还原。
+// ------------------------------------------------------------
+export function setStylizeMood(mood, ctx = null) {
+  const cfg = MOODS[mood] || MOODS.sunset;
+  currentMood = MOODS[mood] ? mood : 'sunset';
+
+  // shader 侧：只动颜色 / 强度数值，注入结构保持不变
+  uniforms.uLightColor.value.setHex(cfg.lightColor);
+  uniforms.uShadowTint.value.setHex(cfg.shadowTint);
+  uniforms.uGroundTint.value.setHex(cfg.groundTint);
+  uniforms.uAmbientColor.value.setHex(cfg.ambient);
+  uniforms.uAmbientStrength.value = cfg.ambientStrength;
+  uniforms.uBounceStrength.value = cfg.bounceStrength;
+  uniforms.uHeadlightStrength.value = cfg.headlight;
+  // 灯盏的 w 由 main.js 用 getStreetlightHeads() 的真实灯头坐标显式写入，
+  // 这里不能给空槽位赋亮度，否则世界原点会出现一团凭空的假光。
+
+  if (!ctx) return cfg;
+
+  // 场景侧：平行光颜色 / 强度 / 角度（updateStylize 每帧从 sun 同步回 shader）
+  if (ctx.sun) {
+    ctx.sun.color.setHex(cfg.sunColor);
+    ctx.sun.intensity = cfg.sunIntensity;
+    if (ctx.sunOffset) ctx.sunOffset.set(cfg.sunOffset[0], cfg.sunOffset[1], cfg.sunOffset[2]);
+  }
+  if (ctx.ambientLight) ctx.ambientLight.intensity = cfg.ambientLight;
+  if (ctx.hemiLight) {
+    ctx.hemiLight.color.setHex(cfg.hemiSky);
+    ctx.hemiLight.groundColor.setHex(cfg.hemiGround);
+    ctx.hemiLight.intensity = cfg.hemiIntensity;
+  }
+  if (ctx.scene && ctx.scene.fog) {
+    ctx.scene.fog.color.setHex(cfg.fog);
+    ctx.scene.fog.near = cfg.fogNear;
+    ctx.scene.fog.far = cfg.fogFar;
+    if (ctx.scene.background) ctx.scene.background.setHex(cfg.background);
+  }
+  if (ctx.renderer) ctx.renderer.toneMappingExposure = cfg.exposure;
+  if (ctx.applySky) ctx.applySky(cfg.sky);
+  return cfg;
+}
+
+export function getStylizeMood() {
+  return currentMood;
 }

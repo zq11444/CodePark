@@ -50,6 +50,134 @@ body {
   min-width: 232px;
 }
 
+/* 右上角工具组：氛围切换 + 静音，与 HUD 同一套毛玻璃语言 */
+.top-tools {
+  position: fixed;
+  z-index: 11;
+  top: 22px;
+  right: 22px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+/* 昼夜氛围按钮：太阳/月亮圆点随 mood 变色 */
+.mood-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  border: 1px solid var(--stroke);
+  border-radius: 12px;
+  background: var(--panel);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: 0 8px 30px rgba(43, 74, 92, .12);
+  color: var(--ink, #f3f7f8);
+  font: inherit;
+  font-size: 12px;
+  letter-spacing: .02em;
+  cursor: pointer;
+  user-select: none;
+  transition: transform .15s ease, background .15s ease;
+}
+.mood-toggle:hover { transform: translateY(-1px); background: rgba(255, 255, 255, .13); }
+.mood-toggle kbd {
+  font: inherit; font-size: 10px; opacity: .65;
+  border: 1px solid var(--stroke); border-radius: 4px; padding: 0 4px;
+}
+.mood-toggle__icon {
+  width: 14px; height: 14px; flex: none; border-radius: 50%;
+  background: radial-gradient(circle at 35% 35%, #ffe9a8 0 42%, #ffb257 43% 100%);
+  box-shadow: 0 0 0 3px rgba(255, 178, 87, .20);
+}
+.mood-toggle[data-mood="day"] .mood-toggle__icon {
+  background: radial-gradient(circle at 35% 35%, #fff6d0 0 42%, #ffd257 43% 100%);
+  box-shadow: 0 0 0 3px rgba(255, 210, 87, .26);
+}
+.mood-toggle[data-mood="night"] .mood-toggle__icon {
+  background: radial-gradient(circle at 62% 38%, #eaf0ff 0 46%, #8ea6dd 47% 100%);
+  box-shadow: 0 0 0 3px rgba(142, 166, 221, .24);
+}
+
+/* 右上角静音开关 */
+.sound-toggle {
+  position: static;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  border: 1px solid var(--stroke);
+  border-radius: 12px;
+  background: var(--panel);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: 0 8px 30px rgba(43, 74, 92, .12);
+  color: var(--ink, #f3f7f8);
+  font: inherit;
+  font-size: 12px;
+  letter-spacing: .02em;
+  cursor: pointer;
+  user-select: none;
+  transition: transform .15s ease, background .15s ease;
+}
+.sound-toggle:hover { transform: translateY(-1px); background: rgba(255, 255, 255, .13); }
+.sound-toggle kbd {
+  font: inherit; font-size: 10px; opacity: .65;
+  border: 1px solid var(--stroke); border-radius: 4px; padding: 0 4px;
+}
+.sound-toggle__icon {
+  width: 14px; height: 14px; flex: none;
+  border-radius: 50%;
+  background: #7fd6b0;
+  box-shadow: 0 0 0 3px rgba(127, 214, 176, .18);
+}
+.sound-toggle.is-muted .sound-toggle__icon {
+  background: #9aa6ae;
+  box-shadow: 0 0 0 3px rgba(154, 166, 174, .16);
+  position: relative;
+}
+.sound-toggle.is-muted .sound-toggle__icon::after {
+  content: ''; position: absolute; left: -2px; top: 6px;
+  width: 18px; height: 2px; background: #f3f7f8;
+  transform: rotate(-45deg);
+}
+
+/* 右上角车灯开关：开灯暖黄光晕、关灯灰暗，与氛围/声音同一套胶囊语言 */
+.light-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  border: 1px solid var(--stroke);
+  border-radius: 12px;
+  background: var(--panel);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: 0 8px 30px rgba(43, 74, 92, .12);
+  color: var(--ink, #f3f7f8);
+  font: inherit;
+  font-size: 12px;
+  letter-spacing: .02em;
+  cursor: pointer;
+  user-select: none;
+  transition: transform .15s ease, background .15s ease;
+}
+.light-toggle:hover { transform: translateY(-1px); background: rgba(255, 255, 255, .13); }
+.light-toggle kbd {
+  font: inherit; font-size: 10px; opacity: .65;
+  border: 1px solid var(--stroke); border-radius: 4px; padding: 0 4px;
+}
+.light-toggle__icon {
+  width: 14px; height: 14px; flex: none; border-radius: 50%;
+  background: radial-gradient(circle at 38% 38%, #fff4c4 0 42%, #ffbf57 43% 100%);
+  box-shadow: 0 0 0 3px rgba(255, 191, 87, .24), 0 0 12px rgba(255, 191, 87, .55);
+}
+.light-toggle.is-off .light-toggle__icon {
+  background: #8c969d;
+  box-shadow: 0 0 0 3px rgba(140, 150, 157, .16);
+}
+
 .hud__title {
   display: flex;
   align-items: center;
@@ -556,4 +684,108 @@ kbd {
   .btn { min-height: 32px; padding: 0 11px; font-size: 11px; }
   .modal__panel { width: 94vw; height: 88vh; }
   .modal__head { padding: 10px 12px; flex-wrap: wrap; }
+  .top-tools { top: 10px; right: 10px; gap: 6px; }
+  .mood-toggle, .sound-toggle, .light-toggle { padding: 7px 9px; font-size: 11px; }
 }
+
+/* ---------- P2-2：触屏虚拟摇杆（仅触摸 / 窄屏可见） ---------- */
+.touch-ui {
+  position: fixed;
+  inset: auto 0 18px 0;
+  z-index: 15;
+  display: none;
+  justify-content: space-between;
+  align-items: flex-end;
+  padding: 0 22px;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+}
+.touch-pad {
+  position: relative;
+  width: 116px; height: 116px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, .12);
+  border: 1px solid rgba(255, 255, 255, .28);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  pointer-events: auto;
+  touch-action: none;
+}
+.touch-pad__ring {
+  position: absolute; inset: 14px;
+  border-radius: 50%;
+  border: 1px dashed rgba(255, 255, 255, .22);
+}
+.touch-pad__knob {
+  position: absolute; left: 50%; top: 50%;
+  width: 44px; height: 44px; margin: -22px 0 0 -22px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, .42);
+  border: 1px solid rgba(255, 255, 255, .6);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, .18);
+  transition: transform .04s linear;
+}
+.touch-pad__label {
+  position: absolute; left: 0; right: 0; bottom: -18px;
+  text-align: center; color: #fff; font-size: 10px;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, .5);
+}
+.touch-actions {
+  display: flex; flex-direction: column; gap: 10px; align-items: flex-end;
+  pointer-events: auto;
+}
+.touch-btn {
+  min-width: 76px; min-height: 48px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, .3);
+  background: rgba(255, 255, 255, .16);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  color: #fff; font: inherit; font-size: 13px; letter-spacing: .04em;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, .16);
+  touch-action: none;
+  transition: background .1s ease, transform .1s ease;
+}
+.touch-btn--go { background: rgba(110, 205, 140, .28); }
+.touch-btn--brake { background: rgba(255, 116, 89, .28); }
+.touch-btn--act { background: rgba(120, 170, 235, .28); }
+.touch-btn.is-pressed { background: rgba(255, 255, 255, .5); transform: scale(.96); }
+
+/* 触摸设备或窄屏自动浮现 */
+@media (pointer: coarse), (max-width: 820px) {
+  .touch-ui.is-active { display: flex; }
+}
+
+/* ---------- P2-2：探索成就 Toast ---------- */
+.achievement {
+  position: fixed;
+  z-index: 30;
+  top: 76px; left: 50%;
+  display: flex; align-items: center; gap: 12px;
+  min-width: 280px; max-width: 88vw;
+  padding: 13px 18px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 214, 130, .38);
+  background: rgba(28, 32, 48, .86);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: 0 12px 36px rgba(0, 0, 0, .32);
+  color: #f7f3e8;
+  opacity: 0;
+  transform: translate(-50%, -14px);
+  pointer-events: none;
+  transition: opacity .35s ease, transform .35s ease;
+}
+.achievement.is-visible { opacity: 1; transform: translate(-50%, 0); }
+.achievement__badge {
+  flex: none; width: 34px; height: 34px;
+  display: grid; place-items: center;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #fff2c4, #e9a93e);
+  color: #6b4a12; font-size: 18px;
+  box-shadow: 0 0 0 4px rgba(233, 169, 62, .18);
+}
+.achievement__title { font-size: 14px; font-weight: 700; letter-spacing: .03em; }
+.achievement__desc { margin-top: 2px; font-size: 11px; opacity: .72; }

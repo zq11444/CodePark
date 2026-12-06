@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>DRIVE LAND · 3D 互动驾驶</title>
+    <title>CODEPARK · 3D 互动驾驶</title>
     <link rel="stylesheet" href="./style.css" />
 
     <!-- 原生 ES Module：通过 importmap 引入固定版本 Three.js，无需打包工具 -->
@@ -21,11 +21,30 @@
     <!-- 顶部时间轴进度条：点击节点可平滑传送到对应停车区 -->
     <nav class="timeline-bar" id="timelineBar" aria-label="时间轴导航"></nav>
 
+    <!-- 右上角：车灯开关 + 昼夜氛围 + 静音开关（不影响时间轴） -->
+    <div class="top-tools">
+      <button class="light-toggle" id="btnLight" type="button" aria-label="关闭车灯 (L)" aria-pressed="true">
+        <span class="light-toggle__icon" aria-hidden="true"></span>
+        <span class="light-toggle__label">车灯</span>
+        <kbd>L</kbd>
+      </button>
+      <button class="mood-toggle" id="btnMood" type="button" aria-label="切换昼夜氛围 (T)" aria-pressed="false" data-mood="sunset">
+        <span class="mood-toggle__icon" aria-hidden="true"></span>
+        <span class="mood-toggle__label">傍晚</span>
+        <kbd>T</kbd>
+      </button>
+      <button class="sound-toggle" id="btnSound" type="button" aria-label="静音 (M)" aria-pressed="false">
+        <span class="sound-toggle__icon" aria-hidden="true"></span>
+        <span class="sound-toggle__label">声音</span>
+        <kbd>M</kbd>
+      </button>
+    </div>
+
     <!-- 极简操作提示 -->
     <div class="hud">
       <div class="hud__title">
         <span class="hud__dot"></span>
-        DRIVE LAND <em>TIMELINE</em>
+        CODEPARK <em>TIMELINE</em>
       </div>
       <div class="hud__row">
         <span class="hud__keys"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></span>
@@ -39,9 +58,36 @@
         <span class="hud__keys"><kbd class="kbd--wide">Space</kbd></span>
         <span class="hud__label">刹车</span>
       </div>
+      <div class="hud__row">
+        <span class="hud__keys"><kbd>L</kbd></span>
+        <span class="hud__label">车灯开关</span>
+      </div>
       <div class="hud__row hud__row--garage">
         <button class="hud__garage" id="btnGarage" type="button">换车 <kbd>G</kbd></button>
         <span class="hud__label">或开进 GARAGE 车库</span>
+      </div>
+    </div>
+
+    <!-- 触屏 / 窄屏虚拟摇杆：左转向 + 右油门刹车 + 交互 -->
+    <div class="touch-ui" id="touchUI" aria-hidden="true">
+      <div class="touch-pad" id="touchSteer">
+        <div class="touch-pad__ring"></div>
+        <div class="touch-pad__knob" id="touchSteerKnob"></div>
+        <span class="touch-pad__label">转向</span>
+      </div>
+      <div class="touch-actions">
+        <button class="touch-btn touch-btn--go" id="touchThrottle" type="button">油门</button>
+        <button class="touch-btn touch-btn--brake" id="touchBrake" type="button">刹车</button>
+        <button class="touch-btn touch-btn--act" id="touchAction" type="button">交互</button>
+      </div>
+    </div>
+
+    <!-- 探索成就 Toast -->
+    <div class="achievement" id="achievement" role="status" aria-live="polite">
+      <span class="achievement__badge" aria-hidden="true">★</span>
+      <div class="achievement__body">
+        <div class="achievement__title" id="achievementTitle"></div>
+        <div class="achievement__desc" id="achievementDesc"></div>
       </div>
     </div>
 

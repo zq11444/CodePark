@@ -71,7 +71,7 @@ function shapeFromGlyph(g, scale) {
   }
   return s;
 }
-for (const ch of 'DRIVELAND') {
+for (const ch of 'CODEPARK') {
   const g = fontJson.glyphs[ch];
   const shape = shapeFromGlyph(g, 6 / fontJson.resolution);
   const geo = new THREE.ExtrudeGeometry(shape, {
@@ -219,7 +219,10 @@ globalThis.document = {
       width: 0, height: 0,
       getContext() {
         return {
-          fillStyle: '', fillRect() {}, beginPath() {}, arc() {}, fill() {},
+          fillStyle: '', fillRect() {}, beginPath() {}, arc() {}, fill() {}, clearRect() {},
+          createRadialGradient() { return { addColorStop() {} }; },
+          createLinearGradient() { return { addColorStop() {} }; },
+          createImageData(w, h) { return { data: new Uint8ClampedArray(w * h * 4), width: w, height: h }; },
           getImageData(x, y, w, h) { return { data: new Uint8ClampedArray(w * h * 4) }; },
           putImageData() {}
         };
@@ -244,6 +247,7 @@ const testFont = {
   'const targetH = LETTER_HEIGHT; const targetD = LETTER_DEPTH;\n' +
   `const GAP = ${constNum('GAP')}; const SPACE_W = ${constNum('SPACE_W')};\n` +
   `const SCULPT_X = ${constNum('SCULPT_X')}; const SCULPT_Z = ${constNum('SCULPT_Z')}; const STROKE = ${constNum('STROKE')};\n` +
+  'const SCULPT_YAW = Math.PI;\n' +
   'const ROUND_GLYPHS = new Set(["B","C","D","G","J","O","P","Q","R","S","U"]);\n' +
   'class TextGeometry extends THREE.ExtrudeGeometry { constructor(text, p) { p.depth = p.height !== undefined ? p.height : 50; super(p.font.generateShapes(text, p.size), p); } }\n' +
   `const SITE_TITLE = ${JSON.stringify(SITE_TITLE)};\n` +
@@ -273,7 +277,10 @@ for (const o of letterObstacles) {
   if (Math.abs((box.max.z - box.min.z) - constNum('LETTER_DEPTH')) > 0.02) depthOK = false;
   if (Math.abs(box.min.y) > 0.02) groundOK = false;
   if (prev) {
-    const gap = (o.x - o.w / 2) - (prev.x + prev.w / 2);
+    // 石雕转向开局相机后世界 +X 递减；按实际空间顺序计算相邻字的净间距。
+    const gap = prev.x > o.x
+      ? (prev.x - prev.w / 2) - (o.x + o.w / 2)
+      : (o.x - o.w / 2) - (prev.x + prev.w / 2);
     // 空格本身也按 advance 计入 GAP，因此单词间实际间距 = SPACE_W + 2 * GAP
     const maxGap = constNum('SPACE_W') + 2 * constNum('GAP');
     if ((gap < constNum('GAP') - 0.02 || gap > maxGap + 0.02) && !badGap) {
@@ -283,8 +290,8 @@ for (const o of letterObstacles) {
   }
   prev = o;
 }
-const rowWidth = letterObstacles[letterObstacles.length - 1].x + letterObstacles[letterObstacles.length - 1].w / 2
-  - (letterObstacles[0].x - letterObstacles[0].w / 2);
+const rowWidth = Math.max(...letterObstacles.map((o) => o.x + o.w / 2))
+  - Math.min(...letterObstacles.map((o) => o.x - o.w / 2));
 check(`every letter is exactly ${constNum('LETTER_HEIGHT')} units high`, heightOK);
 check(`every letter is exactly ${constNum('LETTER_DEPTH')} units thick`, depthOK);
 check('letters stand on the ground, not floating', groundOK);
@@ -299,6 +306,16 @@ check(`fallen letter keeps true ${constNum('LETTER_HEIGHT')} x ${constNum('LETTE
 fallen.pivot.rotation.x = 0;
 check(`letters are evenly spaced by scaled real width${badGap ? ` (bad #${badGap.i}: ${badGap.gap.toFixed(2)})` : ''}`, gapOK);
 check(`sculpture row is not a giant wall (${rowWidth.toFixed(1)} units)`, rowWidth > 20 && rowWidth < 42);
+check('sculpture faces the opening camera and spells CODEPARK left-to-right',
+  /export const SCULPT_YAW = Math\.PI;/.test(statueSrc) &&
+  /root\.rotation\.y = SCULPT_YAW;/.test(statueSrc) &&
+  /const charX = 2 \* SCULPT_X - \(cursor/.test(statueSrc) &&
+  letterObstacles.every((o) => Math.abs(o.yaw - Math.PI) < 1e-6 && Math.abs(o.mesh.rotation.y - Math.PI) < 1e-6) &&
+  letterObstacles[0].x > letterObstacles[letterObstacles.length - 1].x);
+check('reset restores the same sculpture facing for every letter',
+  /o\.yaw = SCULPT_YAW;/.test(mainSrc) && /o\.mesh\.rotation\.y = SCULPT_YAW;/.test(mainSrc));
+check('START ground decal is rotated upright for the opening camera',
+  /mark\.rotation\.x = -Math\.PI \/ 2;/.test(envSrc) && /mark\.rotation\.z = Math\.PI;/.test(envSrc));
 
 // ---------- 6. 草地：无条纹、无平铺重复 ----------
 const grassFn = /\bexport function makeGrassTexture[\s\S]*?\n\}/.exec(envSrc);
@@ -337,7 +354,10 @@ check(`right-side bend near parking is a gentle arc (${rightTurn.toFixed(1)}deg)
 check(`whole road has no kink (max ${maxTurn.toFixed(1)}deg)`, maxTurn < 26);
 
 // ---------- 8. 道路净空：障碍/岩石/树/积木不得压在公路或停车框 ----------
-const clearFns = ['nearRoad', 'isInParkingZone', 'canPlaceProp', 'findClearSpot']
+const clearFns = [
+  'nearRoad', 'isInGaragePad', 'isInStartRoundabout', 'isInShowcaseBoard',
+  'isInParkingZone', 'isInExcludedArea', 'canPlaceProp', 'findClearSpot'
+]
   .map((name) => {
     const m = new RegExp(`\\b(?:export\\s+)?function\\s+${name}\\s*\\(`).exec(envSrc);
     if (!m) throw new Error(`missing env function: ${name}`);
@@ -365,14 +385,28 @@ globalThis.__roadSamples = samples.map((p) => [p.x, p.z]);
   'const LIMIT = 87.5;\n' +
   `const ROAD_CLEARANCE = ${roadClearance};\n` +
   'const PARKING_HALF_X = 5.2; const PARKING_HALF_Z = 4.6;\n' +
+  'const ROUNDABOUT_RADIUS = 6.2;\n' +
+  'const GARAGE_X = -19; const GARAGE_Z = -8;\n' +
+  'const GARAGE_PAD_HALF_W = 7; const GARAGE_PAD_HALF_D = 6.2;\n' +
+  'const GARAGE_CLEAR_MARGIN = 2;\n' +
+  'const BOARD_BACK = 5.6; const BOARD_HALF_W = 3.8; const BOARD_CLEAR_HALF_D = 1.4;\n' +
   'const roadSamples = globalThis.__roadSamples;\n' +
   clearFns + '\n' +
-  'globalThis.__clearApi = { nearRoad, isInParkingZone, canPlaceProp, findClearSpot };'
+  'globalThis.__clearApi = { nearRoad, isInGaragePad, isInStartRoundabout, isInShowcaseBoard, ' +
+  'isInParkingZone, isInExcludedArea, canPlaceProp, findClearSpot };'
 );
 const clearApi = globalThis.__clearApi;
 check('road clearance is at least 6.5 units', roadClearance >= 6.5);
 check('sample point on road centerline is rejected', !clearApi.canPlaceProp(samples[80].x, samples[80].z, 0));
 check('parking bay center is rejected', !clearApi.canPlaceProp(TIMELINE_NODES[0].x, TIMELINE_NODES[0].z, 0));
+check('GARAGE platform plus 2-unit margin is fully excluded',
+  clearApi.isInGaragePad(-19, -8) && clearApi.isInGaragePad(-27, -8) &&
+  clearApi.isInGaragePad(-19, -16) && !clearApi.isInGaragePad(-30, -8));
+check('START roundabout and showcase boards are excluded from placement',
+  clearApi.isInStartRoundabout(0, 0) &&
+  clearApi.isInShowcaseBoard(TIMELINE_NODES[0].x, TIMELINE_NODES[0].z + 5.6) &&
+  !clearApi.canPlaceProp(-19, -8, 0) &&
+  !clearApi.canPlaceProp(TIMELINE_NODES[0].x, TIMELINE_NODES[0].z + 5.6, 0));
 check('far open grass is accepted', clearApi.canPlaceProp(70, -70, 1));
 const moved = clearApi.findClearSpot(samples[80].x, samples[80].z, 1);
 check('findClearSpot relocates a road blocker to grass',
@@ -434,7 +468,7 @@ for (const { spec: s, v } of builtCars) {
     if (Math.abs(bottom) > 1e-6) wheelGroundOK = false;
     if (p.children.length !== 2 || !p.children.every((c) => c.castShadow)) bodyShadowOK = false;
   }
-  const meshes = v.bodyGroup.children.filter((c) => c.isMesh);
+  const meshes = v.bodyGroup.children.filter((c) => c.isMesh && !c.userData.isAirLight);
   if (meshes.length < 8 || !meshes.every((m) => m.castShadow)) bodyShadowOK = false;
   if (v.taillights.length < 2 ||
       !v.taillights.every((m) => m.castShadow && m.material.emissiveIntensity !== undefined)) tailOK = false;
@@ -577,6 +611,266 @@ check('G key and garage button open the minimal vehicle picker',
 check('switch bounce animates bodyGroup only',
   /body\.position\.y = 0\.38 \* Math\.exp\(-6\.5 \* bounceT\)/.test(mainSrc) &&
   /car\.position\.y = 0;/.test(mainSrc));
+
+// ---------- 12. P2-1：GPU 草海风摆 + 风格化尘土粒子池 ----------
+const stylizeSrc = read('stylize.js');
+check('stylizeMaterial exposes an optional wind variant with one shared uTime',
+  /export function stylizeMaterial\(material, options = \{\}\)/.test(stylizeSrc) &&
+  /uTime: \{ value: 0 \}/.test(stylizeSrc) &&
+  /export function updateStylize\(sun, dt = 0\)/.test(stylizeSrc));
+check('wind variant gets an isolated shader cache key',
+  /'codepark-stylized-wind-v1'/.test(stylizeSrc) &&
+  /'codepark-stylized-v1'/.test(stylizeSrc));
+check('wind is a traveling wave from instanceMatrix[3].xz with quadratic tip ramp',
+  /worldXZ = \( modelMatrix \* instanceMatrix\[ 3 \] \)\.xz;/.test(stylizeSrc) &&
+  /sin\( worldXZ\.x \* 0\.16 \+ worldXZ\.y \* 0\.11 - uTime \* 2\.6 \)/.test(stylizeSrc) &&
+  /float tipT = clamp\( \( position\.y - 0\.04 \) \/ 0\.61, 0\.0, 1\.0 \);/.test(stylizeSrc) &&
+  /float bend = tipT \* tipT;/.test(stylizeSrc) &&
+  /wave \* 0\.22 \* bend/.test(stylizeSrc));
+
+(0, eval)(
+  'const THREE = globalThis.__THREE;\n' +
+  stylizeSrc.replace(/^import .*$/gm, '').replace(/^export /gm, '') +
+  '\nglobalThis.__stylizeApi = { stylizeMaterial, stylizeScene, updateStylize };'
+);
+const stylizeApi = globalThis.__stylizeApi;
+const windMat = new THREE.MeshStandardMaterial();
+stylizeApi.stylizeMaterial(windMat, { wind: true });
+const windShader = {
+  uniforms: {},
+  vertexShader: '#include <common>\nvoid main() {\n#include <begin_vertex>\n}\n',
+  fragmentShader: '#include <common>\nvoid main() {\n#include <opaque_fragment>\n}\n'
+};
+windMat.onBeforeCompile(windShader);
+const beginAt = windShader.vertexShader.indexOf('#include <begin_vertex>');
+const windAt = windShader.vertexShader.indexOf('worldXZ =');
+const worldAt = windShader.vertexShader.indexOf('vStylWorldPos    =');
+check('wind is injected after begin_vertex but before vStylWorldPos',
+  beginAt >= 0 && windAt > beginAt && worldAt > windAt);
+check('wind shader declares uTime and receives the shared uniform object',
+  /uniform float uTime;/.test(windShader.vertexShader) &&
+  windShader.uniforms.uTime !== undefined);
+stylizeApi.updateStylize(null, 0.5);
+check('updateStylize advances the wind clock even without a sun',
+  approx(windShader.uniforms.uTime.value, 0.5));
+const styledScene = new THREE.Scene();
+styledScene.add(new THREE.Mesh(new THREE.BoxGeometry(), windMat));
+stylizeApi.stylizeScene(styledScene);
+check('stylizeScene traversal never downgrades a wind material',
+  windMat.customProgramCacheKey() === 'codepark-stylized-wind-v1' &&
+  windMat.userData.__stylizeWind === true);
+
+check('grass sea is taller, denser, wind-stylized and uses the shared exclusion gate',
+  /const GRASS_COUNT = 5000;/.test(envSrc) &&
+  /const h = 0\.45 \+ i \* 0\.10;/.test(envSrc) &&
+  /\{ wind: true \}/.test(envSrc) &&
+  /const CLUSTER_COUNT = 320;/.test(envSrc) &&
+  /nearRoad\(x, z, 2\.7\)/.test(envSrc) &&
+  /isInExcludedArea\(x, z, 0\.9\)/.test(envSrc) &&
+  /isInGaragePad\(x, z, margin\)/.test(envSrc) &&
+  /GARAGE_PAD_HALF_W \+ GARAGE_CLEAR_MARGIN/.test(envSrc));
+
+check('eight faint curved wind arcs reuse the shared wind clock in one draw call',
+  /export function getWindTime\(\)/.test(stylizeSrc) &&
+  /const WIND_LINE_COUNT = 8;/.test(envSrc) &&
+  /function makeWindArcGeometry\(\)/.test(envSrc) &&
+  /vertexColors: true, transparent: true, opacity: 0\.16/.test(envSrc) &&
+  /y: 1\.2 \+ Math\.random\(\) \* 1\.6/.test(envSrc) &&
+  /const alpha = Math\.pow\(taper, 1\.6\)/.test(envSrc) &&
+  !/new THREE\.PlaneGeometry\(1, 0\.035\)/.test(envSrc) &&
+  /const t = getWindTime\(\);/.test(envSrc) &&
+  /buildWindLines\(\);/.test(envSrc));
+
+const particleSrc = read('particles.js');
+check('dust uses a stylized low-poly instanced mesh, never bare Points',
+  /export const DUST_CAPACITY = 72;/.test(particleSrc) &&
+  /new THREE\.DodecahedronGeometry\(1, 0\)/.test(particleSrc) &&
+  /stylizeMaterial\(new THREE\.MeshStandardMaterial/.test(particleSrc) &&
+  !/THREE\.Points/.test(particleSrc));
+(0, eval)(
+  'const THREE = globalThis.__THREE;\n' +
+  'const stylizeMaterial = globalThis.__stylizeApi.stylizeMaterial;\n' +
+  particleSrc.replace(/^import .*$/gm, '').replace(/^export /gm, '') +
+  '\nglobalThis.__dustApi = { createDustPool, DUST_CAPACITY };'
+);
+const dustApi = globalThis.__dustApi;
+const dustScene = new THREE.Scene();
+const dustPool = dustApi.createDustPool(dustScene);
+check('dust pool is exactly one stylized InstancedMesh inside the scene',
+  dustApi.DUST_CAPACITY >= 60 && dustApi.DUST_CAPACITY <= 80 &&
+  dustPool.mesh.isInstancedMesh && dustPool.mesh.count === dustApi.DUST_CAPACITY &&
+  dustPool.material.userData.__stylized === true &&
+  dustScene.children.includes(dustPool.mesh));
+check('dust emission rises, expands then expires back to an empty pool',
+  dustPool.countActive() === 0);
+dustPool.emit(4, 4, 1);
+const dustPeak = dustPool.countActive();
+check('one burst emits a small warm cluster', dustPeak >= 3 && dustPeak <= 8);
+for (let k = 0; k < 200; k++) dustPool.update(1 / 60);
+check('all dust particles expire and leave no residue', dustPool.countActive() === 0);
+
+check('main.js wires wind clock, driving dust, stone landing and one-pass update',
+  /updateStylize\(sun, dt\)/.test(mainSrc) &&
+  /createDustPool\(scene\)/.test(mainSrc) &&
+  /updateDrivingDust\(dt, throttle/.test(mainSrc) &&
+  /updateLetterLandingDust\(\)/.test(mainSrc) &&
+  /dust\.update\(dt\)/.test(mainSrc));
+
+// ---------- 13. P2-2：昼夜氛围 + 多端输入 + 探索彩蛋 ----------
+const vehiclesSrc = read('vehicles.js');
+const indexHtml = read('index.html');
+const styleCss = read('style.css');
+check('branding is CODEPARK across title, HUD and achievement toast',
+  /<title>CODEPARK · 3D 互动驾驶<\/title>/.test(indexHtml) &&
+  /CODEPARK <em>TIMELINE<\/em>/.test(indexHtml) &&
+  /起点 CODEPARK 石雕已全部击倒/.test(mainSrc) &&
+  !/DRIVE LAND|DRIVELAND/.test(
+    indexHtml + mainSrc + read('projects.js') + read('projects/demo.html') + read('server.mjs')
+  ));
+check('three moods are configured with sunset matching the P0 lighting truth',
+  /export const MOODS = \{/.test(stylizeSrc) &&
+  /day: \{/.test(stylizeSrc) && /sunset: \{/.test(stylizeSrc) && /night: \{/.test(stylizeSrc) &&
+  /lightColor: 0xffe0c0, shadowTint: 0x5f6c9e, groundTint: 0x7d8a52/.test(stylizeSrc) &&
+  /sunColor: 0xffe0c0, sunIntensity: 1\.25, sunOffset: \[40, 15, 22\]/.test(stylizeSrc) &&
+  /fog: 0xdd9f8a, fogNear: 70, fogFar: 240/.test(stylizeSrc));
+check('setStylizeMood links shader uniforms, sun, fog, sky and exposure',
+  /export function setStylizeMood\(mood, ctx = null\)/.test(stylizeSrc) &&
+  /uniforms\.uLightColor\.value\.setHex\(cfg\.lightColor\)/.test(stylizeSrc) &&
+  /uniforms\.uShadowTint\.value\.setHex\(cfg\.shadowTint\)/.test(stylizeSrc) &&
+  /uniforms\.uGroundTint\.value\.setHex\(cfg\.groundTint\)/.test(stylizeSrc) &&
+  /uniforms\.uAmbientColor\.value\.setHex\(cfg\.ambient\)/.test(stylizeSrc) &&
+  /uniforms\.uAmbientStrength\.value = cfg\.ambientStrength/.test(stylizeSrc) &&
+  /ctx\.sunOffset\.set\(cfg\.sunOffset\[0\], cfg\.sunOffset\[1\], cfg\.sunOffset\[2\]\)/.test(stylizeSrc) &&
+  /ctx\.scene\.fog\.color\.setHex\(cfg\.fog\)/.test(stylizeSrc) &&
+  /ctx\.applySky\(cfg\.sky\)/.test(stylizeSrc) &&
+  /ctx\.renderer\.toneMappingExposure = cfg\.exposure/.test(stylizeSrc) &&
+  /export function getStylizeMood\(\)/.test(stylizeSrc));
+check('sky dome repaint keeps P0 six-stop gradient and needs no geometry rebuild',
+  /dome\.repaintSky = \(sky\) =>/.test(envSrc) &&
+  /export function applySkyMood\(sky\)/.test(envSrc) &&
+  /g\.addColorStop\(0\.00, sky\.top\)/.test(envSrc) &&
+  /g\.addColorStop\(0\.62, h\)/.test(envSrc) &&
+  /skyDome = makeSkyDome\(scene, HORIZON\)/.test(envSrc));
+check('night mode drives per-pixel lighting, lamp uniforms and showcase glow',
+  /vehicle\.headMat\.emissiveIntensity = 2\.4/.test(mainSrc) &&
+  /updateNightLighting\(\{[\s\S]{0,200}lamps: getStreetlightHeads\(\)\.map/.test(mainSrc) &&
+  /updateNightLights\(\);/.test(mainSrc) &&
+  /setShowcaseNightGlow\(night\)/.test(mainSrc) &&
+  /export function setShowcaseNightGlow\(on\)/.test(showSrc));
+check('four vehicles expose only real headlights, no ground decals, no three import',
+  /headlights/.test(vehiclesSrc) &&
+  /headlights, headMat/.test(vehiclesSrc) &&
+  !/lightCone|airLights|makeSoftBeamTexture|new THREE\.PlaneGeometry/.test(vehiclesSrc) &&
+  !/^\s*import .*three/m.test(vehiclesSrc));
+check('all four built cars have two correctly placed headlights and no light decals',
+  builtCars.every(({ v }) =>
+    v.headlights.length === 2 &&
+    v.headlights.every((m) => m.isMesh && m.position.z > 0 && m.castShadow) &&
+    !v.lightCone && !v.airLights));
+check('headlight and streetlight illumination is computed per pixel from world positions',
+  /uniform vec3  uHeadlightPosL;/.test(stylizeSrc) &&
+  /uniform vec3  uHeadlightPosR;/.test(stylizeSrc) &&
+  /uniform vec3  uHeadlightDir;/.test(stylizeSrc) &&
+  /uniform float uHeadlightStrength;/.test(stylizeSrc) &&
+  /uniform vec4  uLamps\[ 12 \];/.test(stylizeSrc) &&
+  /smoothstep\( 0\.68, 0\.96, dot\( normalize\( dL\.xz/.test(stylizeSrc) &&
+  /pow\( max\( 0\.0, 1\.0 - rL \/ 22\.0 \), 1\.8 \)/.test(stylizeSrc) &&
+  /vec3\( 1\.0, 0\.92, 0\.76 \)/.test(stylizeSrc) &&
+  /1\.0 - r \/ 9\.5/.test(stylizeSrc) &&
+  /vec3\( 1\.0, 0\.72, 0\.40 \)/.test(stylizeSrc) &&
+  /export function updateNightLighting\(state\)/.test(stylizeSrc));
+check('no ground/air light decals remain in vehicles, env or main',
+  !/makeLampGlowTexture|spotMat|glow\.visible|PlaneGeometry\(3\.4, 3\.4\)/.test(envSrc) &&
+  !/makeSoftBeamTexture|lightCone|airLights/.test(vehiclesSrc) &&
+  !/lightCone|airLights/.test(mainSrc));
+check('streetlights are instanced, collision-isolated and lamp-head linked',
+  /function buildStreetlights\(\)/.test(envSrc) &&
+  /buildStreetlights\(\);/.test(envSrc) &&
+  /lampPosts\.push\(\{ x, z, radius: 0\.24, kind: 'streetlight' \}\)/.test(envSrc) &&
+  /lampPosts = ctx\.lampPosts \|\| \[\]/.test(envSrc) &&
+  /export function getStreetlightHeads\(\)/.test(envSrc) &&
+  /streetlightHeads\.push\(\{ x: hx, y: hy, z: hz \}\)/.test(envSrc) &&
+  /export function setStreetlightMood\(mood\)/.test(envSrc) &&
+  /night \? 2\.2 : sunset \? 0\.5 : 0/.test(envSrc) &&
+  /setStreetlightMood\(mood\)/.test(mainSrc) &&
+  /const lampPosts = \[\]/.test(mainSrc) &&
+  /for \(const post of lampPosts\)/.test(mainSrc));
+
+// 用真实 Three.js 验证三档切换后 sunset 完全还原 P0 uniform 值
+(0, eval)(
+  'const THREE = globalThis.__THREE;\n' +
+  stylizeSrc.replace(/^import .*$/gm, '').replace(/^export /gm, '') +
+  '\nglobalThis.__moodApi = { MOODS, setStylizeMood, getStylizeMood, stylizeMaterial, updateNightLighting };'
+);
+const moodApi = globalThis.__moodApi;
+moodApi.setStylizeMood('day');
+check('day mood updates shader uniforms without a scene context',
+  moodApi.getStylizeMood() === 'day' &&
+  moodApi.MOODS.day.sunIntensity === 1.5);
+moodApi.setStylizeMood('night');
+check('night mood is the cool moonlight configuration',
+  moodApi.getStylizeMood() === 'night' &&
+  moodApi.MOODS.night.sunIntensity === 0.55 &&
+  moodApi.MOODS.night.exposure === 1.10);
+moodApi.setStylizeMood('sunset');
+const sunMacro = moodApi.MOODS.sunset;
+check('switching back to sunset fully restores the P0 uniform values',
+  moodApi.getStylizeMood() === 'sunset' &&
+  sunMacro.shadowTint === 0x5f6c9e && sunMacro.groundTint === 0x7d8a52 &&
+  sunMacro.ambient === 0x8090c0 && sunMacro.ambientStrength === 0.18 &&
+  sunMacro.bounceStrength === 0.30 && sunMacro.exposure === 1.02);
+
+// 真实 Three.js 验证：车灯世界坐标 / 灯头数组能被写进共享 uniform，并随 mood 归零
+moodApi.updateNightLighting({
+  headL: new THREE.Vector3(-0.8, 1.2, 2.0),
+  headR: new THREE.Vector3(0.8, 1.2, 2.0),
+  dir: new THREE.Vector3(0, 0, 1),
+  lamps: [{ x: 4, y: 4, z: -2, w: 1 }]
+});
+const nightProbeMat = new THREE.MeshStandardMaterial();
+moodApi.stylizeMaterial(nightProbeMat);
+const nightShader = {
+  uniforms: {},
+  vertexShader: '#include <common>\nvoid main() {\n#include <begin_vertex>\n}\n',
+  fragmentShader: '#include <common>\nvoid main() {\n#include <opaque_fragment>\n}\n'
+};
+nightProbeMat.onBeforeCompile(nightShader);
+check('night-light uniforms are shared into every stylized material',
+  nightShader.uniforms.uLamps.value.length === 12 &&
+  nightShader.uniforms.uHeadlightStrength.value === 0.25 &&
+  nightShader.uniforms.uHeadlightPosL.value.x === -0.8 &&
+  nightShader.uniforms.uHeadlightPosR.value.x === 0.8 &&
+  nightShader.uniforms.uLamps.value[0].w === 1 &&
+  nightShader.uniforms.uLamps.value[11].w === 0 &&
+  nightShader.fragmentShader.includes('uniform vec4  uLamps[ 12 ];') &&
+  !nightShader.fragmentShader.includes('PlaneGeometry'));
+moodApi.setStylizeMood('night');
+check('switching mood drives headlight intensity to full night value',
+  nightShader.uniforms.uHeadlightStrength.value === 1.0);
+moodApi.setStylizeMood('sunset');
+check('night mode is reachable through T and a corner mood button',
+  /e\.code === 'KeyT' && !e\.repeat/.test(mainSrc) &&
+  /nextMood\(\)/.test(mainSrc) &&
+  /document\.querySelector\('#btnMood'\)/.test(mainSrc) &&
+  /id="btnMood"/.test(indexHtml));
+check('gamepad reads left stick, triggers and A-to-open with edge detection',
+  /nav\.getGamepads\(\)/.test(mainSrc) &&
+  /pad\.buttons\[7\]/.test(mainSrc) && /pad\.buttons\[6\]/.test(mainSrc) &&
+  /padAButtonWasPressed/.test(mainSrc) &&
+  /extInput\.steer/.test(mainSrc) && /extInput\.throttle/.test(mainSrc) &&
+  /extInput\.brake/.test(mainSrc));
+check('touch stick and brake/interact buttons auto-appear on coarse pointers',
+  /pointer: coarse/.test(styleCss) &&
+  /id="touchSteer"/.test(indexHtml) && /id="touchThrottle"/.test(indexHtml) &&
+  /id="touchBrake"/.test(indexHtml) && /id="touchAction"/.test(indexHtml) &&
+  /ui\.classList\.add\('is-active'\)/.test(mainSrc));
+check('easter egg fires once when all sculpture letters fall, reset re-arms it',
+  /letters\.every\(\(o\) => o\.isFallen\)/.test(mainSrc) &&
+  /sculptureEggFired = true/.test(mainSrc) &&
+  /showAchievement\('雕塑粉碎者'/.test(mainSrc) &&
+  /e\.code === 'KeyR' && !e\.repeat/.test(mainSrc) &&
+  /sculptureEggFired = false/.test(mainSrc) &&
+  /o\.homeX/.test(mainSrc) && /homeX: x, homeZ: z/.test(envSrc));
 
 const summary = `\n===== ${pass} PASS / ${fail} FAIL =====`;
 console.log(lines.concat(summary).join('\n') + '\n');

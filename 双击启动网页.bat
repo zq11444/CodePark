@@ -1,9 +1,9 @@
 @echo off
-title DRIVE LAND Server
+title CODEPARK Server
 cd /d "%~dp0"
 
 echo.
-echo  Starting DRIVE LAND local server...
+echo  Starting CODEPARK local server...
 echo  URL: http://localhost:3000/driving-world/index.html
 echo  Keep this window open. Press Ctrl+C to stop.
 echo.

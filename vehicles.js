@@ -8,6 +8,8 @@
  *      轮胎最低点严格落在 y = 0。
  *   2. bodyGroup 是唯一可点头 / 侧倾 / 弹跳的子组，车轮不受影响。
  *   3. taillights 为刹车亮灯用的尾灯网格数组（每辆车独立材质）。
+ *   4. headlights / headMat 供夜色模式点亮前灯；真实世界坐标由 main.js 每帧
+ *      注入 stylize.js 片元着色器做像素级照明，本模块不创建任何贴地光斑。
  *
  * 每款车导出 width / length / wheelOffsets / wheelRadius 与驾驶参数，
  * 换车时由 main.js 同步 2-Circle 碰撞、车底 AO 与四轮暗斑。
@@ -119,13 +121,24 @@ export function buildVehicle(spec, THREE) {
   const glassMat = mat(0x37474f, { roughness: 0.25, metalness: 0.15 });
   const tireMat = mat(0x2d353c, { roughness: 0.95 });
   const rimMat = mat(0xeef3f5, { roughness: 0.35, metalness: 0.35 });
-  const headMat = mat(0xfff6c4, { emissive: 0xffd76a, emissiveIntensity: 0.9, roughness: 0.3 });
+  // P1 HDR：emissiveIntensity 直接决定 >1.0 的辉光余量（受光部分已在 stylize 里封顶 0.98）
+  const headMat = mat(0xfff6c4, { emissive: 0xffd76a, emissiveIntensity: 2.4, roughness: 0.3 });
   // 每辆车独立的尾灯材质：切换时可单独调亮，不会串到别的车
-  const tailMat = mat(0xff5252, { emissive: 0xc62828, emissiveIntensity: 0.55 });
+  const tailMat = mat(0xff5252, { emissive: 0xff3b3b, emissiveIntensity: 0.55 });
   const taillights = [];
+  const headlights = [];
 
   function addTail(x, y, z, w = 0.28, h = 0.14, d = 0.06) {
     taillights.push(box(w, h, d, tailMat, x, y, z));
+  }
+
+  function addHead(x, y, z, r = 0.17) {
+    const lamp = new THREE.Mesh(new THREE.SphereGeometry(r, 8, 6), headMat);
+    lamp.position.set(x, y, z);
+    lamp.castShadow = true;
+    bodyGroup.add(lamp);
+    headlights.push(lamp);
+    return lamp;
   }
 
   if (spec.id === 'offroad') {
@@ -152,10 +165,7 @@ export function buildVehicle(spec, THREE) {
     cylinder(0.56, 0.22, tireMat, 0, 1.52, -2.26, 'z');
     cylinder(0.22, 0.24, rimMat, 0, 1.52, -2.34, 'z');
     for (const x of [-0.78, 0.78]) {
-      const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.17, 8, 6), headMat);
-      lamp.position.set(x, 1.26, 2.03);
-      lamp.castShadow = true;
-      bodyGroup.add(lamp);
+      addHead(x, 1.26, 2.03, 0.17);
       addTail(x, 1.32, -2.03, 0.3, 0.16, 0.08);
     }
   } else if (spec.id === 'sport') {
@@ -177,7 +187,7 @@ export function buildVehicle(spec, THREE) {
     for (const x of [-0.62, 0.62]) box(0.09, 0.34, 0.1, carbon, x, 1.12, -1.78);
     box(2.0, 0.08, 0.44, carbon, 0, 1.3, -1.78);
     for (const x of [-0.88, 0.88]) {
-      box(0.36, 0.1, 0.08, headMat, x, 0.72, 2.02);
+      headlights.push(box(0.36, 0.1, 0.08, headMat, x, 0.72, 2.02));
       addTail(x, 0.76, -2.02, 0.42, 0.1, 0.08);
     }
   } else if (spec.id === 'camper') {
@@ -199,10 +209,7 @@ export function buildVehicle(spec, THREE) {
     box(0.08, 0.02, 2.7, cream, 0.1, 2.205, 0.15).rotation.y = 0.1;
     box(2.26, 0.18, 0.26, cream, 0, 0.76, 2.28);
     for (const x of [-0.78, 0.78]) {
-      const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.15, 8, 6), headMat);
-      lamp.position.set(x, 0.99, 2.25);
-      lamp.castShadow = true;
-      bodyGroup.add(lamp);
+      addHead(x, 0.99, 2.25, 0.15);
       addTail(x, 1.0, -2.25, 0.26, 0.18, 0.08);
     }
   } else {
@@ -217,13 +224,20 @@ export function buildVehicle(spec, THREE) {
     box(0.06, 0.4, 1.22, glassMat, 0.82, 1.34, -0.34);
     box(0.06, 0.4, 1.22, glassMat, -0.82, 1.34, -0.34);
     for (const x of [-0.62, 0.62]) {
-      const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.15, 8, 6), headMat);
-      lamp.position.set(x, 0.84, 1.7);
-      lamp.castShadow = true;
-      bodyGroup.add(lamp);
+      addHead(x, 0.84, 1.7, 0.15);
       addTail(x, 0.86, -1.72);
     }
   }
+
+  // P3 夜色照明彻底改由 stylize.js 片元着色器按 headlights[] 的真实世界坐标实时计算。
+  // 这里不再创建任何贴地 PlaneGeometry / 空气光片：零穿模、零硬边、零额外 draw call。
+  // 只保留上面两颗真实灯罩 Mesh，main.js 每帧把它们的世界坐标注入 shader。
+  // 车灯 L 键开关：材质与网格引用集中挂到 root.userData，换车后由 main.js 一处同步，
+  // 每辆车独占自己的 headMat / tailMat，开关不会串到别的车。零几何、零 import 变化。
+  root.userData.headMat = headMat;
+  root.userData.tailMat = tailMat;
+  root.userData.headlights = headlights;
+  root.userData.taillights = taillights;
 
   // 统一车轮装配：pivot.y = wheelRadius → 轮胎最低点严格 y=0
   const r = spec.wheelRadius;
@@ -249,5 +263,8 @@ export function buildVehicle(spec, THREE) {
     if (z > 0) frontPivots.push(pivot);
   });
 
-  return { root, bodyGroup, wheels, frontPivots, spinners, taillights, spec };
+  return {
+    root, bodyGroup, wheels, frontPivots, spinners, taillights, spec,
+    headlights, headMat
+  };
 }

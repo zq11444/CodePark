@@ -98,6 +98,7 @@ const LIMIT = GROUND_SIZE / 2 - 2.5;
 const trees = [];
 const obstacles = [];
 const staticBoxes = [];
+const lampPosts = [];
 const car = { position: { x:0, y:0, z:0 } };
 const forward = new THREE.Vector3(0,0,1);
 let speed = 0, heading = 0;
@@ -112,7 +113,7 @@ const LETTER_KNOCK_MIN = 0.8;
 
 const exportLine = `
 globalThis.__api = {
-  trees, obstacles, staticBoxes, car, forward, frameImpact, impulseThisFrame, THREE, Box3: THREE.Box3,
+  trees, obstacles, staticBoxes, lampPosts, car, forward, frameImpact, impulseThisFrame, THREE, Box3: THREE.Box3,
   get speed(){return speed;}, set speed(v){speed=v;},
   get heading(){return heading;}, set heading(v){heading=v;},
   get treeHitThisFrame(){return treeHitThisFrame;}, set treeHitThisFrame(v){treeHitThisFrame=v;},
@@ -297,6 +298,19 @@ test('registerStaticPedestal: fixed circle blocks car and blocks', () => {
   api.resolveBlockTrees();
   assert(o.x > 0.3, 'block pushed');
   api.updateTrees(1 / 60); // 无 pivot 的立柱应被跳过
+});
+
+test('streetlight posts block car and blocks in their own array', () => {
+  api.trees.length = 0; api.obstacles.length = 0; api.lampPosts.length = 0;
+  api.lampPosts.push({ x: 0, z: 0, radius: 0.24, kind: 'streetlight' });
+  api.car.position.x = 0; api.car.position.z = 1.0; api.heading = 0;
+  api.resolveCarTrees();
+  assert(api.car.position.z > 1.0 && api.trees.length === 0, 'car pushed, trees[] untouched');
+  const o = mkObstacle(0.3, 0, 1, 1, 1, -4, 0, 3);
+  api.obstacles.push(o);
+  api.resolveBlockTrees();
+  assert(o.x > 0.3, 'block pushed by lamp post');
+  api.lampPosts.length = 0;
 });
 
 // ---------- 7. 5 轮碰撞集成 ----------

@@ -19,7 +19,9 @@ export const PARK_HALF_D = PARK_D / 2;
 const BOARD_W = 6.4;
 const BOARD_H = 4.0;
 const BOARD_CY = 3.0;
-const BOARD_BACK = PARK_HALF_D + 2.6;
+// P2-1 修复：展板本体在停车框外侧 5.6 处，env.js 的草海/摆件净空必须一并排除。
+export const BOARD_BACK = PARK_HALF_D + 2.6;
+export const BOARD_HALF_W = BOARD_W / 2 + 0.6;
 
 const showcases = [];
 let targetScene = null;
@@ -233,30 +235,56 @@ function makeTitleTexture(node, renderer) {
 function makeDashedParkingFrame(cx, cz, color) {
   const seg = 0.46;
   const step = seg + 0.32;
-  const mat = new THREE.MeshBasicMaterial({
-    color, transparent: true, opacity: 0.86, depthWrite: false,
-    polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3
-  });
   const hx = PARK_HALF_W - 0.12;
   const hz = PARK_HALF_D - 0.12;
+  // P1-2：虚线框是纯静态重复段，收集进共享实例池（1 draw 承载全部展板/车位虚线）。
+  // 单位盒 + setMatrixAt 承载每段长度/朝向，MeshBasicMaterial 不参与 stylize。
+  const dash = getDashBatch(color);
+  const d = dash.dummy;
+  const addSeg = (x, z, sx, sz) => {
+    if (dash.count >= dash.cap) return;
+    d.position.set(x, 0.055, z);
+    d.rotation.set(0, 0, 0);
+    d.scale.set(sx, 0.015, sz);
+    d.updateMatrix();
+    dash.mesh.setMatrixAt(dash.count, d.matrix);
+    dash.count++;
+  };
   for (let u = -hx; u <= hx; u += step) {
     const len = Math.min(seg, hx - u + seg);
-    for (const z of [-hz, hz]) {
-      const b = new THREE.Mesh(new THREE.BoxGeometry(len, 0.015, 0.1), mat);
-      b.position.set(cx + u + len / 2, 0.055, cz + z);
-      b.renderOrder = 10;
-      returnSceneAdd(b);
-    }
+    for (const z of [-hz, hz]) addSeg(cx + u + len / 2, cz + z, len, 0.1);
   }
   for (let u = -hz; u <= hz; u += step) {
     const len = Math.min(seg, hz - u + seg);
-    for (const x of [-hx, hx]) {
-      const b = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.015, len), mat);
-      b.position.set(cx + x, 0.055, cz + u + len / 2);
-      b.renderOrder = 10;
-      returnSceneAdd(b);
-    }
+    for (const x of [-hx, hx]) addSeg(cx + x, cz + u + len / 2, 0.1, len);
   }
+  dash.flush();
+}
+
+// 地面虚线共享实例池：按颜色分池（published 与否两色），避免重复材质与几何。
+const dashBatches = new Map();
+function getDashBatch(color) {
+  let b = dashBatches.get(color);
+  if (b) return b;
+  const cap = 512;
+  const mesh = new THREE.InstancedMesh(
+    new THREE.BoxGeometry(1, 1, 1),
+    new THREE.MeshBasicMaterial({
+      color, transparent: true, opacity: 0.86, depthWrite: false,
+      polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3
+    }),
+    cap
+  );
+  mesh.renderOrder = 10;
+  mesh.frustumCulled = false;
+  targetScene.add(mesh);
+  b = { mesh, dummy: new THREE.Object3D(), count: 0, cap };
+  b.flush = function () {
+    this.mesh.count = this.count;
+    this.mesh.instanceMatrix.needsUpdate = true;
+  };
+  dashBatches.set(color, b);
+  return b;
 }
 
 function makeGroundArrow(cx, cz, color) {
@@ -334,7 +362,7 @@ function makeBoard(ctx, node, index) {
 
     // 立柱只保留接触阴影；碰撞统一交给下面覆盖整块展板的静态 AABB
     const worldX = x - side * postX;
-    ctx.makeContactShadow(worldX, z, 0.7, 0.32);
+    ctx.makeStaticContactShadow(worldX, z, 0.7, 0.32);
   }
 
   const beam = new THREE.Mesh(new THREE.BoxGeometry(BOARD_W + 0.9, 1.05, 0.52), postMat);
@@ -366,15 +394,15 @@ function makeBoard(ctx, node, index) {
   ]) {
     const bar = new THREE.Mesh(new THREE.BoxGeometry(w, h, 0.36), frameMat);
     bar.position.set(px, py, 0.12);
-    bar.castShadow = true;
+    // P1-2：细框条不投影（已有底座接触阴影），省下 shadow pass draw
     group.add(bar);
   }
 
   // 顶部细灯带：只改自发光强度呼吸，绝不缩放展架几何（碰撞体保持精确对齐）
   const accentMat = new THREE.MeshStandardMaterial({
     color: published ? 0x54e3c1 : 0x9a9da0,
-    emissive: published ? 0x1c8c74 : 0x000000,
-    emissiveIntensity: 0.5, roughness: 0.5, metalness: 0.2
+    emissive: published ? 0x54e3c1 : 0x000000,
+    emissiveIntensity: 2.2, roughness: 0.5, metalness: 0.2
   });
   const strip = new THREE.Mesh(new THREE.BoxGeometry(BOARD_W - 0.4, 0.08, 0.1), accentMat);
   strip.position.set(0, BOARD_CY - BOARD_H / 2 - 0.02, 0.34);
@@ -407,7 +435,7 @@ function makeBoard(ctx, node, index) {
   }
 
   ctx.scene.add(group);
-  ctx.makeContactShadow(x, z, 2.6, 0.26);
+  ctx.makeStaticContactShadow(x, z, 2.6, 0.26);
 
   // 一整块静态 AABB：直接由真实世界矩阵求出，覆盖左右立柱、屏幕、背框和横梁，
   // 已发布与筹备中的展板都注册。小车双圆与被撞飞的积木/字母都会被整块挡住。
@@ -424,6 +452,7 @@ function makeBoard(ctx, node, index) {
 export function buildShowcases(ctx) {
   targetScene = ctx.scene;
   showcases.length = 0;
+  dashBatches.clear();
   TIMELINE_NODES.forEach((node, index) => {
     const published = node.status === 'published';
     makeDashedParkingFrame(node.x, node.z, published ? 0xc9f6ea : 0xe6e1d6);
@@ -436,11 +465,23 @@ export function buildShowcases(ctx) {
   });
 }
 
+// P2-2 夜色：把展板灯条抬到常亮微光档（仍保留极轻呼吸，Bloom 阈值 1.22 之上）
+let showcaseNightGlow = false;
+export function setShowcaseNightGlow(on) {
+  showcaseNightGlow = !!on;
+  for (const s of showcases) {
+    if (!s.published) continue;
+    s.accentMat.emissiveIntensity = showcaseNightGlow ? 3.4 : 2.2;
+  }
+}
+
 export function updateShowcases() {
   const t = performance.now() * 0.001;
   for (const s of showcases) {
     if (!s.published) continue;
-    s.accentMat.emissiveIntensity = 0.45 + 0.28 * (0.5 + 0.5 * Math.sin(t * 1.8 + s.phase));
+    const base = showcaseNightGlow ? 3.4 : 2.2;
+    const wave = 0.55 * (0.5 + 0.5 * Math.sin(t * 1.8 + s.phase));
+    s.accentMat.emissiveIntensity = base + wave;
   }
 }
 
@@ -479,6 +520,10 @@ export const GARAGE_X = -19;
 export const GARAGE_Z = -8;
 export const GARAGE_HALF_W = 3.2;
 export const GARAGE_HALF_D = 4.8;
+// 水泥平台实际尺寸 = PlaneGeometry(14, 12.4)，比停车判定框大；
+// env.js 用它做草海/摆件净空，平台上不许长草、门口不许堆积木。
+export const GARAGE_PAD_HALF_W = 7;
+export const GARAGE_PAD_HALF_D = 6.2;
 export const GARAGE_SPOT = { id: 'garage', title: 'GARAGE' };
 
 export function findActiveGarage(carPosition) {
@@ -528,30 +573,29 @@ function makeGarageGroundTexture(renderer) {
 }
 
 function addGarageDashes(cx, cz) {
-  const mat = new THREE.MeshBasicMaterial({
-    color: 0xf2f5ef, transparent: true, opacity: 0.86, depthWrite: false,
-    polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4
-  });
+  // P1-2：车库虚线与展板虚线共用实例池，单位盒 + setMatrixAt。
+  const dash = getDashBatch(0xf2f5ef);
+  const d = dash.dummy;
+  const addSeg = (x, z, sx, sz) => {
+    if (dash.count >= dash.cap) return;
+    d.position.set(x, 0.055, z);
+    d.rotation.set(0, 0, 0);
+    d.scale.set(sx, 0.015, sz);
+    d.updateMatrix();
+    dash.mesh.setMatrixAt(dash.count, d.matrix);
+    dash.count++;
+  };
   const seg = 0.5;
   const step = seg + 0.34;
   for (let u = -GARAGE_HALF_W; u <= GARAGE_HALF_W; u += step) {
     const len = Math.min(seg, GARAGE_HALF_W - u + seg);
-    for (const z of [-GARAGE_HALF_D, GARAGE_HALF_D]) {
-      const dash = new THREE.Mesh(new THREE.BoxGeometry(len, 0.015, 0.11), mat);
-      dash.position.set(cx + u + len / 2, 0.055, cz + z);
-      dash.renderOrder = 10;
-      targetScene.add(dash);
-    }
+    for (const z of [-GARAGE_HALF_D, GARAGE_HALF_D]) addSeg(cx + u + len / 2, cz + z, len, 0.11);
   }
   for (let u = -GARAGE_HALF_D; u <= GARAGE_HALF_D; u += step) {
     const len = Math.min(seg, GARAGE_HALF_D - u + seg);
-    for (const x of [-GARAGE_HALF_W, GARAGE_HALF_W]) {
-      const dash = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.015, len), mat);
-      dash.position.set(cx + x, 0.055, cz + u + len / 2);
-      dash.renderOrder = 10;
-      targetScene.add(dash);
-    }
+    for (const x of [-GARAGE_HALF_W, GARAGE_HALF_W]) addSeg(cx + x, cz + u + len / 2, 0.11, len);
   }
+  dash.flush();
 }
 
 function addTireStack(ctx, x, z) {
@@ -568,7 +612,7 @@ function addTireStack(ctx, x, z) {
   g.position.set(x, 0, z);
   ctx.scene.add(g);
   ctx.registerStaticPedestal(x, z, 0.55, 'garage_tires');
-  ctx.makeContactShadow(x, z, 0.8, 0.34);
+  ctx.makeStaticContactShadow(x, z, 0.8, 0.34);
 }
 
 export function buildGarage(ctx) {
@@ -576,7 +620,7 @@ export function buildGarage(ctx) {
   const cx = GARAGE_X;
   const cz = GARAGE_Z;
 
-  // 深灰水泥平台：稍高于草地，低于柏油路，不产生闪烁
+  // 深灰水泥平台：14 x 12.4 = GARAGE_PAD_HALF_* × 2，稍高于草地、低于柏油路
   const platform = new THREE.Mesh(
     new THREE.PlaneGeometry(14, 12.4),
     new THREE.MeshStandardMaterial({ color: 0x4d545a, roughness: 0.96, metalness: 0 })
@@ -615,19 +659,17 @@ export function buildGarage(ctx) {
       post.receiveShadow = true;
       ctx.scene.add(post);
       ctx.registerStaticPedestal(x, z, 0.4, 'garage_post');
-      ctx.makeContactShadow(x, z, 0.75, 0.32);
+      ctx.makeStaticContactShadow(x, z, 0.75, 0.32);
     }
   }
   for (const sz of [-1, 1]) {
     const beam = new THREE.Mesh(new THREE.BoxGeometry(11.2, 0.3, 0.34), wood);
     beam.position.set(cx, postH + 0.15, cz + sz * 4.6);
-    beam.castShadow = true;
     ctx.scene.add(beam);
   }
   for (let i = 0; i < 7; i++) {
     const slat = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.12, 9.6), wood);
     slat.position.set(cx - 4.8 + i * 1.6, postH + 0.36, cz);
-    slat.castShadow = true;
     ctx.scene.add(slat);
   }
   const sign = new THREE.Mesh(
@@ -651,5 +693,5 @@ export function buildGarage(ctx) {
   toolbox.castShadow = true;
   ctx.scene.add(toolbox);
   ctx.registerStaticPedestal(cx + 6.2, cz + 3.5, 0.6, 'garage_toolbox');
-  ctx.makeContactShadow(cx + 6.2, cz + 3.5, 0.85, 0.3);
+  ctx.makeStaticContactShadow(cx + 6.2, cz + 3.5, 0.85, 0.3);
 }

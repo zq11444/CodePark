@@ -56,6 +56,6 @@ const server = http.createServer((req, res) => {
 });
 
 server.listen(PORT, HOST, () => {
-  console.log(`DRIVE LAND ready: http://${HOST}:${PORT}/driving-world/index.html`);
+  console.log(`CODEPARK ready: http://${HOST}:${PORT}/driving-world/index.html`);
   console.log(`Root: ${ROOT}`);
 });

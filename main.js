@@ -1,21 +1,29 @@
 import * as THREE from 'three';
 import { TIMELINE_NODES } from './projects.js';
 import {
-  GROUND_SIZE, LIMIT, HORIZON, buildEnvironment, makeContactShadow,
-  makeCarContactShadow, makeWheelContactShadows, updateTrees
+  GROUND_SIZE, LIMIT, HORIZON, buildEnvironment, makeContactShadow, makeStaticContactShadow,
+  makeCarContactShadow, makeWheelContactShadows, updateTrees, syncObstacleInstances,
+  nearRoad, isInParkingZone, applySkyMood, setStreetlightMood, getStreetlightHeads
 } from './env.js';
 import {
-  buildSiteTitleSculpture, knockDownLetter, syncLetterCollision, updateFallenLetters, letterOBB
+  buildSiteTitleSculpture, knockDownLetter, syncLetterCollision, updateFallenLetters, letterOBB,
+  SCULPT_YAW
 } from './statues.js';
 import {
   buildShowcases, updateShowcases, findActiveShowcase, getTeleportTarget, getShowcaseView,
-  buildGarage, findActiveGarage, getGarageView, GARAGE_SPOT
+  buildGarage, findActiveGarage, getGarageView, GARAGE_SPOT, GARAGE_X, GARAGE_Z,
+  setShowcaseNightGlow
 } from './showcase.js';
 import { VEHICLES, getVehicleSpec, buildVehicle, collisionFromSpec } from './vehicles.js';
-import { stylizeScene, updateStylize } from './stylize.js';
+import {
+  stylizeScene, updateStylize, setStylizeMood, getStylizeMood, MOODS, updateNightLighting
+} from './stylize.js';
+import { createPostProcessor, ENABLE_POSTPROCESS } from './postprocess.js';
+import { audio } from './audio.js';
+import { createDustPool } from './particles.js';
 
 /* ============================================================
- * DRIVE LAND · 核心主循环
+ * CODEPARK · 核心主循环
  * ------------------------------------------------------------
  * 世界搭建在 env.js / statues.js / showcase.js；本文件只保留：
  * 渲染器与灯光 / 小车驾驶物理 / 多轮碰撞求解器 / 相机丝滑切换 / UI 弹窗
@@ -44,8 +52,9 @@ const camera = new THREE.PerspectiveCamera(
   60, window.innerWidth / window.innerHeight, 0.1, 800
 );
 
-scene.add(new THREE.AmbientLight(0xffffff, 0.32));
-scene.add(new THREE.HemisphereLight(0xffd9a8, 0x7a8f96, 0.78));
+const ambientLight = new THREE.AmbientLight(0xffffff, 0.32);
+const hemiLight = new THREE.HemisphereLight(0xffd9a8, 0x7a8f96, 0.78);
+scene.add(ambientLight, hemiLight);
 
 // 约 33° 仰角的午后斜阳，2048² PCFSoft 阴影每帧零延迟跟随小车。
 // 阴影相机视野收紧到小车周边 ±45：同样的 2048²贴图覆盖更小范围 → 单位像素密度更高，
@@ -76,6 +85,7 @@ scene.add(sun, sun.target);
 const obstacles = [];
 const trees = [];
 const staticBoxes = [];
+const lampPosts = [];   // 路灯柱独立碰撞数组，不混入 trees[]
 
 // 静态实心圆障碍：树干 / 岩石共用，质量无穷大、位置永远不动
 function registerStaticPedestal(x, z, radius, kind = 'pedestal') {
@@ -115,17 +125,33 @@ function moveObstacle(o, dx, dz) {
   }
 }
 
+// P1 后处理：HDR Bloom + 移轴 cheapDOF。WebGL 初始化失败时自动降级回直出。
+// r160 渲染到 RenderTarget 时会强制 NoToneMapping + 线性输出，HDR 高光原样保留；
+// 只有合成 Pass 落到屏幕时才走 ACES + sRGB，与 P0 的色彩管理严格一致。
+let postfx = null;
+if (ENABLE_POSTPROCESS) {
+  try {
+    postfx = createPostProcessor(renderer, renderer.domElement.width, renderer.domElement.height);
+  } catch (err) {
+    console.warn('[CodePark] postprocess unavailable, falling back to direct render:', err);
+    postfx = null;
+  }
+}
+
 // ------------------------------------------------------------
 // 3. 世界搭建（其余模块只接收 context，不反向依赖 main.js）
 // ------------------------------------------------------------
 const worldCtx = {
-  scene, renderer, obstacles, trees,
-  registerStaticPedestal, registerStaticBox, makeContactShadow, syncObstacleBox
+  scene, renderer, obstacles, trees, lampPosts,
+  registerStaticPedestal, registerStaticBox, makeContactShadow, makeStaticContactShadow, syncObstacleBox
 };
 buildEnvironment(worldCtx);
 buildSiteTitleSculpture(worldCtx);
 buildShowcases(worldCtx);
 buildGarage(worldCtx);
+
+// P2-1：尘土池只有 1 个 InstancedMesh / 1 个 draw call，材质复用 P0 风格化 shader。
+const dust = createDustPool(scene);
 
 // ------------------------------------------------------------
 // 4. 可切换车辆（vehicles.js 统一装配标准）
@@ -281,10 +307,106 @@ function switchVehicle(id) {
   syncVehiclePhysics(spec);
   attachVehicleShadows();
   verifyWheelGroundContact();
+  applyVehicleLights();
   bodyPitch = 0; bodyPitchVel = 0; bodyRoll = 0; bodyRollVel = 0;
   body.rotation.x = 0; body.rotation.z = 0;
   bounceT = 0;
+  if (audio.ready) audio.playUi('switch');
   updateVehicleHud();
+}
+
+// ------------------------------------------------------------
+// 氛围切换：setStylizeMood 改 shader uniform / 灯光 / 雾 / 天空；
+// 车灯灯罩与展板灯条在夜色档点亮（> Bloom 阈值自动辉光），
+// 真实照明则完全交给 stylize.js 片元着色器，不再有任何贴地光斑。
+// ------------------------------------------------------------
+let currentMood = 'sunset';
+// 车灯手动开关：true=按氛围档位亮灯，false=手动关闭。
+// 只改材质自发光与共享 uniform 的目标值，不重建材质 / 不重编译 shader。
+let headlightsOn = true;
+let headlightBlend = MOODS.sunset.headlight;
+let frameDt = 0;
+const headWorldL = new THREE.Vector3();
+const headWorldR = new THREE.Vector3();
+const headDirWorld = new THREE.Vector3();
+function applyMood(mood) {
+  if (!MOODS[mood]) return;
+  currentMood = mood;
+  const night = mood === 'night';
+  setStylizeMood(mood, {
+    sun, sunOffset: SUN_OFFSET, ambientLight, hemiLight,
+    scene, renderer, applySky: applySkyMood
+  });
+  setShowcaseNightGlow(night);
+  setStreetlightMood(mood);
+  // uLamps 用悬挑出去的灯头世界坐标，w 由该档位的灯亮度驱动。
+  updateNightLighting({
+    lamps: getStreetlightHeads().map((p) => ({
+      x: p.x, y: p.y, z: p.z, w: MOODS[mood].lamp
+    }))
+  });
+  applyVehicleLights();
+  const btn = document.querySelector('#btnMood');
+  if (btn) {
+    btn.setAttribute('aria-pressed', String(night));
+    btn.dataset.mood = mood;
+    const label = btn.querySelector('.mood-toggle__label');
+    if (label) label.textContent = MOODS[mood].label;
+  }
+}
+
+function applyVehicleLights() {
+  if (!vehicle || !vehicle.headMat) return;
+  // 高 emissiveIntensity 2.4 触发 P1-1 克制的 Bloom 微光晕。
+  // 真正照亮路面的是 stylize.js 片元里的实时光照，不再靠贴片假装发光。
+  vehicle.headMat.emissiveIntensity = 2.4;
+  // L 键手动关灯：灯罩自发光收成微亮（保留 2.4 作为开灯真值，关灯只压暗不删材质）
+  if (!headlightsOn) vehicle.headMat.emissiveIntensity = 0.15;
+  // 夜色尾灯常亮微光（刹车时由 updateDriving 提到 2.6）；关灯后尾灯压到极暗
+  const tailIdle = !headlightsOn ? 0.1 : (currentMood === 'night' ? 1.1 : 0.55);
+  for (const lamp of taillights) lamp.material.emissiveIntensity = tailIdle;
+}
+
+// 每帧从当前车辆两颗车头灯 Mesh 读取真实世界坐标；换车 / 避震俯仰后 100% 对齐。
+// getWorldPosition 内部会刷新祖先矩阵，因此不依赖调用方先把 car 矩阵刷完。
+function updateNightLights() {
+  if (!vehicle || !vehicle.headlights || vehicle.headlights.length < 2) return;
+  vehicle.headlights[0].getWorldPosition(headWorldL);
+  vehicle.headlights[1].getWorldPosition(headWorldR);
+  headDirWorld.set(Math.sin(heading), 0, Math.cos(heading));
+  // 起点前移到前保险杠：灯罩 Mesh 位于车头内侧，沿车头方向补上这段净空，
+  // 光锥才不会从车门侧面起算、把车身两侧草地也圈进光晕。左右两灯各自保留。
+  const bumperAhead = Math.max(0, spec.length / 2 - vehicle.headlights[0].position.z + 0.06);
+  headWorldL.addScaledVector(headDirWorld, bumperAhead);
+  headWorldR.addScaledVector(headDirWorld, bumperAhead);
+  // 车灯开关的目标亮度由氛围档位决定，关灯归零；每帧只改共享 uniform 数值，零重编译。
+  const target = headlightsOn ? MOODS[currentMood].headlight : 0;
+  headlightBlend += (target - headlightBlend) * (1 - Math.exp(-6 * frameDt));
+  updateNightLighting({
+    headL: headWorldL, headR: headWorldR, dir: headDirWorld, strength: headlightBlend
+  });
+}
+
+// L 键 / 右上角胶囊按钮共用：车灯手动开关。路灯仍只由 T 键氛围控制。
+// 只切材质自发光 + UI 高亮 + 提示音，不重建任何材质或几何。
+function toggleHeadlights() {
+  headlightsOn = !headlightsOn;
+  applyVehicleLights();
+  const btn = document.querySelector('#btnLight');
+  if (btn) {
+    btn.classList.toggle('is-off', !headlightsOn);
+    btn.setAttribute('aria-pressed', String(headlightsOn));
+    btn.setAttribute('aria-label', headlightsOn ? '关闭车灯 (L)' : '打开车灯 (L)');
+    const label = btn.querySelector('.light-toggle__label');
+    if (label) label.textContent = headlightsOn ? '车灯' : '灯灭';
+  }
+  if (audio.ready) audio.playUi('click');
+}
+
+// 晴昼 → 傍晚 → 夜色 → 晴昼
+function nextMood() {
+  const order = ['day', 'sunset', 'night'];
+  applyMood(order[(order.indexOf(currentMood) + 1) % order.length]);
 }
 
 const frameImpact = { score: 0, totalLoss: 0, dirX: 0, dirZ: 0, front: 0, side: 0 };
@@ -388,6 +510,15 @@ function resolveCarTrees() {
       }
     }
   }
+  // 路灯柱走独立静态圆数组，不改动 trees[]；只推开小车，不触发树木撞击反馈。
+  for (const post of lampPosts) {
+    for (const center of getCarCircleCenters()) {
+      const hit = circleCirclePenetration(center.x, center.z, CAR_RADIUS, post.x, post.z, post.radius);
+      if (!hit) continue;
+      car.position.x += hit.nx * hit.overlap;
+      car.position.z += hit.nz * hit.overlap;
+    }
+  }
 }
 
 function resolveBlockTrees() {
@@ -401,6 +532,20 @@ function resolveBlockTrees() {
         o.vx -= (1 + TREE_BLOCK_RESTITUTION) * towardTree * hit.nx;
         o.vz -= (1 + TREE_BLOCK_RESTITUTION) * towardTree * hit.nz;
         applyWobble(o, -hit.nx, -hit.nz, towardTree);
+      }
+    }
+  }
+  // 路灯柱同样阻止积木穿过，走独立数组，trees[] 长度保持不变。
+  for (const o of obstacles) {
+    for (const post of lampPosts) {
+      const hit = circleBoxPenetration(post.x, post.z, post.radius, o.box);
+      if (!hit) continue;
+      moveObstacle(o, -hit.nx * hit.overlap, -hit.nz * hit.overlap);
+      const towardPost = o.vx * hit.nx + o.vz * hit.nz;
+      if (towardPost > 0) {
+        o.vx -= (1 + TREE_BLOCK_RESTITUTION) * towardPost * hit.nx;
+        o.vz -= (1 + TREE_BLOCK_RESTITUTION) * towardPost * hit.nz;
+        applyWobble(o, -hit.nx, -hit.nz, towardPost);
       }
     }
   }
@@ -464,7 +609,7 @@ function applyTreeImpact() {
   const t = before > 1e-6 ? clamp(approach / before, 0, 1) : 0;
   speed *= 0.9 + (TREE_SPEED_SCALE - 0.9) * t;
   const loss = before - Math.abs(speed);
-  recordImpact(loss, 0.5 + 1.5 * t, treeHitDirX, treeHitDirZ);
+  recordImpact(loss, 0.5 + 1.5 * t, treeHitDirX, treeHitDirZ, 'tree');
   if (treeHitTarget && treeHitTarget.pivot) {
     const kick = clamp(approach * 0.06, 0.05, 1.0);
     treeHitTarget.swayVelX += treeHitDirZ * kick;
@@ -478,10 +623,12 @@ function applyWobble(o, nx, nz, strength) {
   o.tiltVelZ -= nx * kick;
 }
 
-function recordImpact(loss, massFactor, nx, nz) {
+function recordImpact(loss, massFactor, nx, nz, material = 'wood') {
   if (loss <= 0) return;
   frameImpact.totalLoss += loss;
   const score = loss * massFactor;
+  // 程序化撞击音：材质决定音色，score 决定音量；typeof guard 让 mock 测试环境安全
+  if (typeof audio !== 'undefined' && audio.ready) audio.playImpact(material, score);
   if (score <= frameImpact.score) return;
   frameImpact.score = score;
   frameImpact.dirX = nx;
@@ -559,7 +706,7 @@ function resolveCarObstacle(o, applyImpulse) {
   applyWobble(o, nx, nz, -rel);
   knockDownLetter(o, -nx, -nz, -rel);
   const loss = speedBefore - Math.abs(speed);
-  recordImpact(loss, clamp(o.mass / CAR_MASS, 0.25, 2), nx, nz);
+  recordImpact(loss, clamp(o.mass / CAR_MASS, 0.25, 2), nx, nz, o.isLetter ? 'stone' : 'wood');
 }
 
 function resolveCarCollisions(applyImpulse) {
@@ -666,12 +813,17 @@ function updateBlocks(dt) {
     o.mesh.rotation.x = o.tiltX;
     o.mesh.rotation.z = o.tiltZ;
   }
+  syncObstacleInstances(obstacles);
 }
 
 // ------------------------------------------------------------
 // 7. 相机：驾驶视角 <-> 展示视角丝滑 lerp
 // ------------------------------------------------------------
 const CAM_OFFSET = new THREE.Vector3(0, 6.8, -16.5);
+const BASE_FOV = 60;
+const FOV_SPEED_BOOST = 7.5;   // 高速最多 +7.5°，停车/展示视角回落到 60°
+let cameraFov = BASE_FOV;
+let camHeadingLag = heading;   // 水平跟随的转向滞后（比车头慢半拍）
 const lookAtTarget = new THREE.Vector3();
 const cameraTmp = new THREE.Vector3();
 const tmpDrivePos = new THREE.Vector3();
@@ -695,6 +847,7 @@ lookAtTarget.copy(car.position).add(new THREE.Vector3(0, 1.8, 0));
 camera.lookAt(lookAtTarget);
 
 function exitShowcase() {
+  if (showcaseNode && audio.ready) audio.playUi('exit');
   showcaseNode = null;
   showcaseDwell = 0;
   if (vehiclePickerOpen) closeVehiclePicker();
@@ -702,9 +855,24 @@ function exitShowcase() {
 
 function updateCamera(dt) {
   const drivePos = desiredCameraPosition(tmpDrivePos);
+  // 转向水平跟随滞后：相机绕车的水平角比车头慢半拍，保留原有 lerp 避震与冲击反馈
+  camHeadingLag += (heading - camHeadingLag) * (1 - Math.exp(-4.5 * dt));
+  const lag = camHeadingLag - heading;
+  if (Math.abs(lag) > 1e-5) {
+    tmpDrivePos.sub(car.position).applyAxisAngle(Y_AXIS, lag).add(car.position);
+  }
   const driveLook = tmpDriveLook.copy(car.position).add(new THREE.Vector3(0, 1.8, 0));
   const want = showcaseNode ? 1 : 0;
   showcaseBlend += (want - showcaseBlend) * (1 - Math.exp(-5.5 * dt));
+
+  // 速度感 FOV：仅常规驾驶追踪生效，展示视角按 showcaseBlend 完全回落，不影响构图
+  const speedRatio = clamp(Math.abs(speed) / Math.max(1, drive.maxSpeed), 0, 1);
+  const wantFov = BASE_FOV + FOV_SPEED_BOOST * speedRatio * (1 - showcaseBlend);
+  cameraFov += (wantFov - cameraFov) * (1 - Math.exp(-3.2 * dt));
+  if (Math.abs(camera.fov - cameraFov) > 0.01) {
+    camera.fov = cameraFov;
+    camera.updateProjectionMatrix();
+  }
 
   let posTarget = drivePos;
   let lookTarget = driveLook;
@@ -725,6 +893,82 @@ function updateCamera(dt) {
     camera.position.x += cameraShakeDirX * offset;
     camera.position.z += cameraShakeDirZ * offset;
     if (cameraShakeTime === 0) cameraShakeAmp = 0;
+  }
+}
+
+// 每帧把驾驶状态喂给程序化音效（引擎底噪 + 刹车/急转摩擦）。
+// 撞击音由 recordImpact 按材质即时触发，这里只处理连续音。
+function updateAudio(dt) {
+  if (!audio.ready) return;
+  const speedRatio = clamp(Math.abs(speed) / Math.max(1, drive.maxSpeed), 0, 1);
+  const throttleNow = (keys.KeyW || keys.ArrowUp ? 1 : 0) - (keys.KeyS || keys.ArrowDown ? 1 : 0);
+  const braking = keys.Space || throttleNow < 0;
+  audio.setEngine(speedRatio, throttleNow, braking);
+  // 摩擦：低速急转或高速刹车才出声，幅度随速度
+  const hardSteer = Math.abs(steerAngle) / Math.max(0.01, drive.maxSteer);
+  const skid = braking && speedRatio > 0.12
+    ? clamp(speedRatio * 0.9, 0, 1)
+    : (speedRatio > 0.35 && hardSteer > 0.72 ? clamp((hardSteer - 0.72) * 2, 0, 0.5) : 0);
+  audio.playSkid(skid);
+}
+
+// ------------------------------------------------------------
+// P2-1：轮胎扬尘 / 石雕落地碎屑
+// ------------------------------------------------------------
+const DUST_EMIT_INTERVAL = 0.085;
+let dustTimer = 0;
+
+// 只有真草地才扬尘：柏油路、停车框和 GARAGE 水泥台上不冒土。
+function isOnGrass(x, z) {
+  return !nearRoad(x, z, 2.6) &&
+    !isInParkingZone(x, z, 0.7) &&
+    !(Math.abs(x - GARAGE_X) < 5.4 && Math.abs(z - GARAGE_Z) < 6.0);
+}
+
+// 把车身局部轮心旋到世界坐标：x' = lx*cos + lz*sin，z' = -lx*sin + lz*cos。
+// 四轮模式同时给前后轴各来一团，急刹时车头车尾一起冒烟。
+function emitWheelDust(intensity, fourWheels = false) {
+  const c = Math.cos(heading);
+  const s = Math.sin(heading);
+  const halfTrack = Math.abs(spec.wheelOffsets[0][0]);
+  const rearZ = -Math.abs(spec.wheelOffsets[0][1]);
+  const spots = fourWheels
+    ? [[-halfTrack, rearZ], [halfTrack, rearZ], [-halfTrack, -rearZ], [halfTrack, -rearZ]]
+    : [[-halfTrack, rearZ], [halfTrack, rearZ]];
+  for (const [lx, lz] of spots) {
+    dust.emit(
+      car.position.x + lx * c + lz * s,
+      car.position.z - lx * s + lz * c,
+      intensity
+    );
+  }
+}
+
+function updateDrivingDust(dt, throttle, speedRatio, effectiveAccel) {
+  dustTimer = Math.max(0, dustTimer - dt);
+  if (dustTimer > 0 || speedRatio < 0.06) return;
+  if (!isOnGrass(car.position.x, car.position.z)) return;
+
+  const braking = keys.Space || extInput.brake || throttle < 0;
+  const hardSteer = Math.abs(steerAngle) / Math.max(0.01, drive.maxSteer);
+  const hardAccel = throttle > 0 && effectiveAccel > drive.accel * 0.45;
+  const hardTurn = speedRatio > 0.3 && hardSteer > 0.7 && !braking;
+  const hardBrake = braking && speedRatio > 0.14;
+  if (!hardAccel && !hardTurn && !hardBrake) return;
+
+  emitWheelDust(hardBrake ? 1.15 : hardTurn ? 1.0 : 0.75, hardBrake);
+  dustTimer = DUST_EMIT_INTERVAL;
+}
+
+// 石雕字母第一次砸到地面时扬起一团碎屑；_dustLanded 保证每块只放一次。
+function updateLetterLandingDust() {
+  for (const o of obstacles) {
+    if (!o.isLetter) continue;
+    if (!o.isFallen) { o._dustLanded = false; continue; }
+    if (!o._dustLanded && o.fallAngle >= Math.PI / 2 - 0.04) {
+      o._dustLanded = true;
+      dust.emit(o.x, o.z, 1.5);
+    }
   }
 }
 
@@ -818,6 +1062,7 @@ function updateNodeProximity(dt) {
     if (showcaseDwell > 0.4 && showcaseNode !== GARAGE_SPOT) {
       showcaseNode = GARAGE_SPOT;
       showcaseView = getGarageView();
+      if (audio.ready) audio.playUi('enter');
       openVehiclePicker(true);
     }
   } else if (found && ready) {
@@ -825,6 +1070,7 @@ function updateNodeProximity(dt) {
     if (showcaseDwell > 0.4 && showcaseNode !== found) {
       showcaseNode = found;
       showcaseView = getShowcaseView(found);
+      if (audio.ready) audio.playUi('enter');
     }
   } else {
     showcaseDwell = 0;
@@ -937,6 +1183,12 @@ document.querySelector('#btnGarage').addEventListener('click', () => {
   if (vehiclePickerOpen) closeVehiclePicker();
   else openVehiclePicker(false);
 });
+audio.bindToggle('#btnSound');
+document.querySelector('#btnLight').addEventListener('click', toggleHeadlights);
+document.querySelector('#btnMood').addEventListener('click', () => {
+  nextMood();
+  if (audio.ready) audio.playUi('switch');
+});
 document.querySelector('#btnVehicleResume').addEventListener('click', () => {
   closeVehiclePicker();
   exitShowcase();
@@ -947,6 +1199,18 @@ updateVehicleHud();
 window.addEventListener('keydown', (e) => {
   if (modalOpen) {
     if (e.code === 'Escape') { closePreview(); e.preventDefault(); }
+    // Iframe 打开时 L 与其余游戏键一并被拦截，不会误切车灯
+    if (e.code === 'KeyL') e.preventDefault();
+    return;
+  }
+  if (e.code === 'KeyL' && !e.repeat) {
+    toggleHeadlights();
+    e.preventDefault();
+    return;
+  }
+  if (e.code === 'KeyM' && !e.repeat) {
+    audio.toggleMute();
+    e.preventDefault();
     return;
   }
   if (e.code === 'KeyG' && !e.repeat) {
@@ -955,11 +1219,181 @@ window.addEventListener('keydown', (e) => {
     e.preventDefault();
     return;
   }
+  if (e.code === 'KeyT' && !e.repeat) {
+    nextMood();
+    if (audio.ready) audio.playUi('switch');
+    e.preventDefault();
+    return;
+  }
+  if (e.code === 'KeyR' && !e.repeat) {
+    resetWorld();
+    if (audio.ready) audio.playUi('switch');
+    e.preventDefault();
+    return;
+  }
   if ((e.code === 'KeyE' || e.code === 'Enter') && activeNode && activeNode.status === 'published') {
     openPreview(activeNode);
     e.preventDefault();
   }
 });
+
+// ------------------------------------------------------------
+// 8b. P2-2：多端输入（触摸摇杆 + Gamepad API）
+// 统一汇总到 extInput，updateDriving 里与键盘叠加；A 键打开项目走边沿触发。
+// ------------------------------------------------------------
+const extInput = { throttle: 0, steer: 0, brake: false };
+let padAButtonWasPressed = false;
+
+function readGamepad() {
+  const nav = typeof navigator !== 'undefined' ? navigator : null;
+  if (!nav || typeof nav.getGamepads !== 'function') return;
+  const pads = nav.getGamepads();
+  if (!pads) return;
+  let pad = null;
+  for (const p of pads) { if (p && p.connected) { pad = p; break; } }
+  if (!pad) {
+    extInput.throttle = 0; extInput.steer = 0; extInput.brake = false;
+    padAButtonWasPressed = false;
+    return;
+  }
+  const ax = pad.axes;
+  const dead = (v) => Math.abs(v) < 0.14 ? 0 : v;
+  // 左摇杆水平：转向（右推为负，与 A/D 语义对齐）
+  extInput.steer = -dead(ax[0] || 0);
+  // 扳机：RT(7) 前进、LT(6) 刹车/倒车；轴按钮按 value 处理
+  const rt = pad.buttons[7] ? (pad.buttons[7].value || (pad.buttons[7].pressed ? 1 : 0)) : 0;
+  const lt = pad.buttons[6] ? (pad.buttons[6].value || (pad.buttons[6].pressed ? 1 : 0)) : 0;
+  extInput.throttle = clamp(rt - lt + dead(-(ax[1] || 0)), -1, 1);
+  extInput.brake = !!(pad.buttons[1] && pad.buttons[1].pressed); // B 键辅助刹车
+  // A 键（0）边沿触发：打开当前项目
+  const a = !!(pad.buttons[0] && pad.buttons[0].pressed);
+  if (a && !padAButtonWasPressed && activeNode && activeNode.status === 'published') {
+    openPreview(activeNode);
+    if (audio.ready) audio.playUi('enter');
+  }
+  padAButtonWasPressed = a;
+}
+
+function setupTouchControls() {
+  const ui = document.querySelector('#touchUI');
+  if (!ui) return;
+  const coarse = (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) ||
+                 window.innerWidth <= 820;
+  if (coarse) ui.classList.add('is-active');
+
+  const pad = document.querySelector('#touchSteer');
+  const knob = document.querySelector('#touchSteerKnob');
+  let steerPointer = null;
+  function applySteer(e) {
+    const r = pad.getBoundingClientRect();
+    const dx = clamp((e.clientX - (r.left + r.width / 2)) / (r.width / 2), -1, 1);
+    extInput.steer = -dx;
+    if (knob) knob.style.transform = `translate(${dx * 26}px, 0)`;
+  }
+  pad.addEventListener('pointerdown', (e) => {
+    steerPointer = e.pointerId;
+    pad.setPointerCapture(e.pointerId);
+    applySteer(e);
+  });
+  pad.addEventListener('pointermove', (e) => {
+    if (steerPointer === e.pointerId) applySteer(e);
+  });
+  const releaseSteer = (e) => {
+    if (steerPointer !== e.pointerId) return;
+    steerPointer = null;
+    extInput.steer = 0;
+    if (knob) knob.style.transform = 'translate(0, 0)';
+  };
+  pad.addEventListener('pointerup', releaseSteer);
+  pad.addEventListener('pointercancel', releaseSteer);
+
+  function bindHold(id, on, off) {
+    const btn = document.querySelector(id);
+    if (!btn) return;
+    const down = (e) => { btn.classList.add('is-pressed'); on(); e.preventDefault(); };
+    const up = () => { btn.classList.remove('is-pressed'); off(); };
+    btn.addEventListener('pointerdown', down);
+    btn.addEventListener('pointerup', up);
+    btn.addEventListener('pointercancel', up);
+    btn.addEventListener('pointerleave', up);
+  }
+  bindHold('#touchThrottle', () => { extInput.throttle = 1; }, () => { extInput.throttle = 0; });
+  bindHold('#touchBrake', () => { extInput.brake = true; }, () => { extInput.brake = false; });
+  document.querySelector('#touchAction')?.addEventListener('click', () => {
+    if (activeNode && activeNode.status === 'published') openPreview(activeNode);
+    else if (findActiveGarage(car.position)) openVehiclePicker(true);
+  });
+}
+setupTouchControls();
+
+// ------------------------------------------------------------
+// 8c. P2-2：探索彩蛋——起点 CODEPARK 石雕全部击倒时弹一次成就
+// ------------------------------------------------------------
+const achievementEl = document.querySelector('#achievement');
+let sculptureEggFired = false;
+let achievementTimer = 0;
+
+function showAchievement(title, desc) {
+  if (!achievementEl) return;
+  document.querySelector('#achievementTitle').textContent = title;
+  document.querySelector('#achievementDesc').textContent = desc;
+  achievementEl.classList.add('is-visible');
+  achievementTimer = 4.2;
+  if (audio.ready) audio.playUi('switch');
+}
+
+function checkSculptureEgg() {
+  if (sculptureEggFired) return;
+  const letters = obstacles.filter((o) => o.isLetter);
+  if (letters.length === 0 || !letters.every((o) => o.isFallen)) return;
+  sculptureEggFired = true;
+  showAchievement('雕塑粉碎者', '起点 CODEPARK 石雕已全部击倒！');
+}
+
+function updateAchievement(dt) {
+  if (achievementTimer <= 0) return;
+  achievementTimer -= dt;
+  if (achievementTimer <= 0) achievementEl?.classList.remove('is-visible');
+}
+
+// ------------------------------------------------------------
+// 8d. P2-2：一键重置（R 键）——车回起点、障碍复位、彩蛋可再次触发
+// ------------------------------------------------------------
+function resetWorld() {
+  speed = 0;
+  heading = 0;
+  steerAngle = 0;
+  teleport = null;
+  bounceT = -1;
+  bodyPitch = 0; bodyPitchVel = 0; bodyRoll = 0; bodyRollVel = 0;
+  body.position.y = 0;
+  body.rotation.x = 0; body.rotation.z = 0;
+  car.position.set(0, 0, 0);
+  car.rotation.y = 0;
+  for (const o of obstacles) {
+    o.vx = 0; o.vz = 0;
+    o.tiltX = 0; o.tiltZ = 0; o.tiltVelX = 0; o.tiltVelZ = 0;
+    if (o.isLetter) {
+      o.isFallen = false; o.fallAngle = 0; o.fallVel = 0; o.yaw = SCULPT_YAW; o.spinY = 0;
+      o._dustLanded = false;
+      if (o.pivot) o.pivot.rotation.x = 0;
+      if (o.mesh) {
+        o.mesh.position.set(o.homeX, 0, o.homeZ);
+        o.mesh.rotation.y = SCULPT_YAW;
+      }
+      o.x = o.homeX; o.z = o.homeZ;
+      o.baseX = o.homeX; o.baseZ = o.homeZ;
+      syncLetterCollision(o);
+    } else if (o.homeX !== undefined) {
+      o.x = o.homeX; o.z = o.homeZ;
+      if (o.mesh) o.mesh.position.set(o.x, o.meshY !== undefined ? o.meshY : o.minY + o.h / 2, o.z);
+      syncObstacleBox(o);
+    }
+  }
+  sculptureEggFired = false;
+  achievementEl?.classList.remove('is-visible');
+  achievementTimer = 0;
+}
 
 // ------------------------------------------------------------
 // 9. 主循环
@@ -982,11 +1416,17 @@ function updateDriving(dt) {
     return;
   }
 
-  let throttle = 0;
+  readGamepad();
+  let throttle = extInput.throttle;
   if (keys.KeyW || keys.ArrowUp) throttle += 1;
   if (keys.KeyS || keys.ArrowDown) throttle -= 1;
-  const steerInput = (keys.KeyA || keys.ArrowLeft ? 1 : 0) - (keys.KeyD || keys.ArrowRight ? 1 : 0);
-  if (throttle !== 0 || steerInput !== 0 || keys.Space) exitShowcase();
+  throttle = clamp(throttle, -1, 1);
+  const steerInput = clamp(
+    extInput.steer + (keys.KeyA || keys.ArrowLeft ? 1 : 0) - (keys.KeyD || keys.ArrowRight ? 1 : 0),
+    -1, 1
+  );
+  const brakingInput = keys.Space || extInput.brake;
+  if (throttle !== 0 || steerInput !== 0 || brakingInput) exitShowcase();
 
   impactCooldown = Math.max(0, impactCooldown - dt);
 
@@ -996,9 +1436,10 @@ function updateDriving(dt) {
     speed += throttle * base * (opposing ? 2.2 : 1) * dt;
   }
   speed *= Math.exp(-drive.drag * dt);
-  if (keys.Space) speed *= Math.exp(-drive.brakeDamp * dt);
+  if (brakingInput) speed *= Math.exp(-drive.brakeDamp * dt);
   speed = clamp(speed, -drive.maxReverse, drive.maxSpeed);
   if (Math.abs(speed) < 0.02) speed = 0;
+  const effectiveAccel = throttle * drive.accel - drive.drag * Math.abs(speed);
 
   const steerLimit = drive.maxSteer / (1 + Math.abs(speed) * 0.06);
   const targetSteer = steerInput * steerLimit;
@@ -1035,7 +1476,7 @@ function updateDriving(dt) {
     if (approach >= IMPACT_MIN_SPEED && impactCooldown <= 0) {
       const before = Math.abs(speed);
       speed *= 0.35;
-      recordImpact(before - Math.abs(speed), 2, nx, nz);
+      recordImpact(before - Math.abs(speed), 2, nx, nz, 'wall');
       impactCooldown = IMPACT_COOLDOWN;
     } else {
       speed *= 0.5;
@@ -1060,9 +1501,10 @@ function updateDriving(dt) {
     body.position.y = 0.38 * Math.exp(-6.5 * bounceT) * Math.cos(14 * bounceT);
     if (bounceT > 1.4) { bounceT = -1; body.position.y = 0; }
   }
-  // 刹车 / 倒车时尾灯亮起
-  const braking = keys.Space || throttle < 0;
-  for (const lamp of taillights) lamp.material.emissiveIntensity = braking ? 1.7 : 0.55;
+  // 刹车 / 倒车时尾灯亮起；夜色下常态保留微光
+  const braking = brakingInput || throttle < 0;
+  const tailIdle = !headlightsOn ? 0.1 : (currentMood === 'night' ? 1.1 : 0.55);
+  for (const lamp of taillights) lamp.material.emissiveIntensity = braking ? 2.6 : tailIdle;
   // 只有 body（车身外壳）绕车底轴心做 pitch/roll；4 个轮 pivot 是 car 的独立子节点，
   // 不受避震影响，最低点恒为 y=0。整车高度锁死在地面，颠簸不抬轮。
   car.position.y = 0;
@@ -1070,25 +1512,35 @@ function updateDriving(dt) {
   for (const pivot of frontPivots) pivot.rotation.y = steerAngle;
   const spinDelta = (speed / spec.wheelRadius) * dt;
   for (const spinner of spinners) spinner.rotation.x += spinDelta;
+  updateDrivingDust(dt, throttle, clamp(Math.abs(speed) / Math.max(1, drive.maxSpeed), 0, 1), effectiveAccel);
 }
 
 function animate() {
   const dt = Math.min(clock.getDelta(), 0.05);
+  frameDt = dt;
   updateDriving(dt);
   updateBlocks(dt);
   updateFallenLetters(dt, obstacles); // 每帧 Box3.setFromObject 刷新真实碰撞盒
+  updateLetterLandingDust();
+  checkSculptureEgg();
+  updateAchievement(dt);
+  dust.update(dt);
   updateTrees(dt);
   updateNodeProximity(dt);
   updateShowcases();
   updateCamera(dt);
+  updateAudio(dt);
   // 所有移动/转向/碰撞修正都已完成：先把 car 整棵子树（含车底 AO 与四轮暗斑）
   // 的世界矩阵一次性刷到最新，再同步平行光。阴影贴片与车轮共用同一帧矩阵，
   // 不存在跨帧 lerp，也不存在"车先动、影子后动"的 1 帧延迟。
-  updateStylize(sun);
+  updateStylize(sun, dt);
+  updateNightLights();
+  if (postfx) postfx.begin();
   car.updateMatrixWorld(true);
   updateSunShadow();
   updateHud(dt);
   renderer.render(scene, camera);
+  if (postfx) postfx.end();
   requestAnimationFrame(animate);
 }
 
@@ -1097,7 +1549,11 @@ window.addEventListener('resize', () => {
   camera.updateProjectionMatrix();
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   renderer.setSize(window.innerWidth, window.innerHeight);
+  if (postfx) postfx.setSize(renderer.domElement.width, renderer.domElement.height);
 });
+
+// 用 mood 系统显式落一次 sunset：数值与 P0 初始状态完全相同，不改变默认观感。
+applyMood('sunset');
 
 animate();
 
