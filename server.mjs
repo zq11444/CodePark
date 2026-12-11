@@ -1,12 +1,12 @@
 // 极简纯原生 Node 静态服务器（零第三方依赖）
-// 根目录设为上一级 D:\CodePark，让 driving-world 与 个人博客网站 同处一个服务下
+// 静态根目录固定为 server.mjs 所在目录，保证 URL 与双击 bat 的位置一致
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const ROOT = path.resolve(__dirname, '..'); // D:\CodePark
+const ROOT = __dirname;
 const PORT = 3000;
 const HOST = 'localhost';
 
@@ -31,11 +31,12 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  if (pathname === '/' || pathname === '') pathname = '/driving-world/index.html';
+  if (pathname === '/' || pathname === '') pathname = '/index.html';
 
   // 防目录穿越：规范化后必须仍在 ROOT 之内
   const filePath = path.normalize(path.join(ROOT, pathname));
-  if (!filePath.startsWith(ROOT)) {
+  const rel = path.relative(ROOT, filePath);
+  if (rel.startsWith('..') || path.isAbsolute(rel)) {
     res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' }).end('Forbidden');
     return;
   }
@@ -56,6 +57,6 @@ const server = http.createServer((req, res) => {
 });
 
 server.listen(PORT, HOST, () => {
-  console.log(`CODEPARK ready: http://${HOST}:${PORT}/driving-world/index.html`);
+  console.log(`CODEPARK ready: http://${HOST}:${PORT}/index.html`);
   console.log(`Root: ${ROOT}`);
 });
