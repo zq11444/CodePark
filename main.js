@@ -14,7 +14,7 @@ import {
   buildGarage, findActiveGarage, getGarageView, GARAGE_SPOT, GARAGE_X, GARAGE_Z,
   setShowcaseNightGlow
 } from './showcase.js';
-import { VEHICLES, getVehicleSpec, buildVehicle, collisionFromSpec } from './vehicles.js';
+import { VEHICLES, getVehicleSpec, buildVehicle, preloadVehicles, collisionFromSpec } from './vehicles.js';
 import {
   stylizeScene, updateStylize, setStylizeMood, getStylizeMood, MOODS, updateNightLighting
 } from './stylize.js';
@@ -27,7 +27,7 @@ import { createDustPool } from './particles.js';
  * ------------------------------------------------------------
  * 世界搭建在 env.js / statues.js / showcase.js；本文件只保留：
  * 渲染器与灯光 / 小车驾驶物理 / 多轮碰撞求解器 / 相机丝滑切换 / UI 弹窗
- * 纯 JS 计算，无外部物理引擎，无外部模型与贴图。
+ * 纯 JS 计算，无外部物理引擎；redSUV 使用本地 GLB，其余车辆由代码装配。
  * ============================================================ */
 
 // ------------------------------------------------------------
@@ -162,6 +162,11 @@ const WHEEL_RADIUS = 0.4;
 
 let vehicleId = 'classic';
 let spec = getVehicleSpec(vehicleId);
+try {
+  await preloadVehicles();
+} catch (err) {
+  console.error('[CodePark] redSUV GLB unavailable, using procedural vehicles:', err);
+}
 let vehicle = buildVehicle(spec, THREE);
 let car = vehicle.root;
 let body = vehicle.bodyGroup;
@@ -170,6 +175,7 @@ let wheelPivots = vehicle.wheels;
 let spinners = vehicle.spinners;
 let taillights = vehicle.taillights;
 scene.add(car);
+canvas.dataset.vehicleAsset = car.userData.assetType || 'procedural';
 stylizeScene(scene);
 
 // 车底 AO + 四轮专属暗斑直接挂在 car 根节点（不是会点头的 body 子组）：
@@ -177,9 +183,12 @@ stylizeScene(scene);
 let carAO = null;
 let wheelAO = [];
 function attachVehicleShadows() {
+  const groundLift = car.userData.groundLift || 0;
   carAO = makeCarContactShadow(spec.aoWidth, spec.aoLength);
   car.add(carAO);
+  carAO.position.y -= groundLift;
   wheelAO = makeWheelContactShadows(spec.wheelOffsets, spec.wheelRadius);
+  for (const patch of wheelAO) patch.position.y -= groundLift;
   for (const patch of wheelAO) car.add(patch);
 }
 attachVehicleShadows();
@@ -299,9 +308,10 @@ function switchVehicle(id) {
   wheelPivots = vehicle.wheels;
   spinners = vehicle.spinners;
   taillights = vehicle.taillights;
-  car.position.set(px, 0, pz);
+  car.position.set(px, car.userData.groundLift || 0, pz);
   car.rotation.y = h;
   scene.add(car);
+  canvas.dataset.vehicleAsset = car.userData.assetType || 'procedural';
   stylizeScene(car);
 
   syncVehiclePhysics(spec);
@@ -1368,7 +1378,7 @@ function resetWorld() {
   bodyPitch = 0; bodyPitchVel = 0; bodyRoll = 0; bodyRollVel = 0;
   body.position.y = 0;
   body.rotation.x = 0; body.rotation.z = 0;
-  car.position.set(0, 0, 0);
+  car.position.set(0, car.userData.groundLift || 0, 0);
   car.rotation.y = 0;
   for (const o of obstacles) {
     o.vx = 0; o.vz = 0;
@@ -1410,7 +1420,7 @@ function updateDriving(dt) {
     const e = u < 0.5 ? 2 * u * u : 1 - Math.pow(-2 * u + 2, 2) / 2;
     car.position.x = teleport.fromX + (teleport.toX - teleport.fromX) * e;
     car.position.z = teleport.fromZ + (teleport.toZ - teleport.fromZ) * e;
-    car.position.y = 0;   // 传送也严格贴地，绝不抬升整车
+    car.position.y = car.userData.groundLift || 0;   // 补偿轮组下移，轮胎世界高度仍贴地
     car.rotation.y = heading;
     if (teleport.t >= 1) teleport = null;
     return;
@@ -1467,7 +1477,7 @@ function updateDriving(dt) {
   const clampedX = x !== car.position.x;
   const clampedZ = z !== car.position.z;
   if (clampedX || clampedZ) {
-    car.position.set(x, 0, z);
+    car.position.set(x, car.userData.groundLift || 0, z);
     let nx = clampedX ? (x > 0 ? -1 : 1) : 0;
     let nz = clampedZ ? (z > 0 ? -1 : 1) : 0;
     const len = Math.hypot(nx, nz) || 1;
@@ -1507,7 +1517,7 @@ function updateDriving(dt) {
   for (const lamp of taillights) lamp.material.emissiveIntensity = braking ? 2.6 : tailIdle;
   // 只有 body（车身外壳）绕车底轴心做 pitch/roll；4 个轮 pivot 是 car 的独立子节点，
   // 不受避震影响，最低点恒为 y=0。整车高度锁死在地面，颠簸不抬轮。
-  car.position.y = 0;
+  car.position.y = car.userData.groundLift || 0;
   car.rotation.y = heading;
   for (const pivot of frontPivots) pivot.rotation.y = steerAngle;
   const spinDelta = (speed / spec.wheelRadius) * dt;

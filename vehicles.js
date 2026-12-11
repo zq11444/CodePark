@@ -1,11 +1,11 @@
 /* ============================================================
- * vehicles.js · 四款 Low-Poly 可切换车辆
+ * vehicles.js · 五款 Low-Poly 可切换车辆
  * ------------------------------------------------------------
- * 纯数据 + 装配函数，不 import three（避免模块循环 / 方便单测注入 THREE）。
+ * 纯数据 + 装配函数，THREE 由调用方注入；GLTFLoader 仅在浏览器预加载时动态导入。
  *
  * 统一装配标准（所有车型严格遵守）：
- *   1. root 根组 y 恒为 0；wheels 是 root 的独立子节点，pivot.y = wheelRadius，
- *      轮胎最低点严格落在 y = 0。
+ *   1. wheels 是 root 的独立子节点；GLB 可由 groundLift 补偿轮组下移，
+ *      最终轮胎世界最低点仍严格落在 y = 0。
  *   2. bodyGroup 是唯一可点头 / 侧倾 / 弹跳的子组，车轮不受影响。
  *   3. taillights 为刹车亮灯用的尾灯网格数组（每辆车独立材质）。
  *   4. headlights / headMat 供夜色模式点亮前灯；真实世界坐标由 main.js 每帧
@@ -67,6 +67,19 @@ export const VEHICLES = [
     aoWidth: 3.4, aoLength: 4.9,
     mass: 44, maxSpeed: 14, maxReverse: 6, accel: 19, reverseAccel: 16,
     drag: 1.0, brakeDamp: 5.5, wheelbase: 3.1, maxSteer: 0.52
+  },
+  {
+    id: 'redSUV',
+    name: '小红越野车',
+    desc: 'Bruno Simon 参考造型 · 独立 GLB',
+    dot: '#ff7864',
+    color: 0xff7864,
+    width: 2.34, length: 3.7,
+    wheelRadius: 0.4, wheelWidth: 0.3,
+    wheelOffsets: [[1.02, 1.1], [-1.02, 1.1], [1.02, -1.1], [-1.02, -1.1]],
+    aoWidth: 3.4, aoLength: 4.1,
+    mass: 35, maxSpeed: 16, maxReverse: 7, accel: 22, reverseAccel: 17,
+    drag: 1.0, brakeDamp: 5.5, wheelbase: 2.2, maxSteer: 0.55
   }
 ];
 
@@ -85,9 +98,60 @@ export function collisionFromSpec(spec) {
 }
 
 /* ------------------------------------------------------------
- * 装配：THREE 由调用方注入，vehicles.js 本身不依赖任何 import
+ * 装配：THREE 由调用方注入；仅预加载时动态导入 GLTFLoader。
  * ------------------------------------------------------------ */
+let redSUVTemplate = null;
+
+export async function preloadVehicles() {
+  if (redSUVTemplate) return true;
+  const { GLTFLoader } = await import('./vendor/examples/jsm/loaders/GLTFLoader.js');
+  const gltf = await new GLTFLoader().loadAsync('./assets/vehicles/car_red_suv.glb');
+  const template = gltf.scene.getObjectByName('Car_Root');
+  if (!template) throw new Error('car_red_suv.glb is missing Car_Root');
+  const required = ['Car_Body', 'Wheel_FL', 'Wheel_FR', 'Wheel_RL', 'Wheel_RR',
+    'Headlight_L', 'Headlight_R', 'Taillight_L', 'Taillight_R'];
+  for (const name of required) {
+    if (!template.getObjectByName(name)) throw new Error(`car_red_suv.glb is missing ${name}`);
+  }
+  redSUVTemplate = template;
+  return true;
+}
+
+function buildRedSUVGLTF(spec) {
+  const root = redSUVTemplate.clone(true);
+  const materials = new Map();
+  const cloneMaterial = (material) => {
+    if (!materials.has(material.uuid)) materials.set(material.uuid, material.clone());
+    return materials.get(material.uuid);
+  };
+  root.traverse((mesh) => {
+    if (!mesh.isMesh) return;
+    mesh.material = Array.isArray(mesh.material)
+      ? mesh.material.map(cloneMaterial) : cloneMaterial(mesh.material);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+  });
+  const groundLift = Number(root.userData.groundLift) || 0;
+  root.position.set(0, groundLift, 0);
+  root.userData.assetType = 'glb';
+  const byName = (name) => root.getObjectByName(name);
+  const bodyGroup = byName('Car_Body');
+  const wheels = ['Wheel_FL', 'Wheel_FR', 'Wheel_RL', 'Wheel_RR'].map(byName);
+  const frontPivots = [byName('Wheel_FL'), byName('Wheel_FR')];
+  const spinners = wheels.flatMap((pivot) => pivot.children.filter((child) => child.isMesh));
+  const taillights = [byName('Taillight_L'), byName('Taillight_R')];
+  const headlights = [byName('Headlight_L'), byName('Headlight_R')];
+  const headMat = headlights[0].material;
+  const tailMat = taillights[0].material;
+  root.userData.headMat = headMat;
+  root.userData.tailMat = tailMat;
+  root.userData.headlights = headlights;
+  root.userData.taillights = taillights;
+  return { root, bodyGroup, wheels, frontPivots, spinners, taillights, spec, headlights, headMat, tailMat };
+}
+
 export function buildVehicle(spec, THREE) {
+  if (spec.id === 'redSUV' && redSUVTemplate) return buildRedSUVGLTF(spec);
   const root = new THREE.Group();
   const bodyGroup = new THREE.Group();
   root.add(bodyGroup);

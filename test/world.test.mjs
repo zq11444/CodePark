@@ -449,17 +449,18 @@ function fnFrom(src, name) {
 }
 const approx = (a, b, eps = 1e-6) => Math.abs(a - b) <= eps;
 
-// 四款车逐辆用真实 Three.js 装配，直接量四个轮子的世界最低点
+// 五款车逐辆用真实 Three.js 装配，直接量四个轮子的世界最低点
 const builtCars = VEHICLES.map((s) => ({ spec: s, v: buildVehicle(s, THREE) }));
-check('four distinct vehicle specs are exported',
-  VEHICLES.length === 4 && new Set(VEHICLES.map((s) => s.id)).size === 4 &&
+check('five distinct vehicle specs are exported',
+  VEHICLES.length === 5 && new Set(VEHICLES.map((s) => s.id)).size === 5 &&
   VEHICLES.every((s) => s.width > 0 && s.length > 0 && s.wheelRadius > 0 &&
     s.wheelOffsets.length === 4 && s.name && s.desc && s.dot));
 let wheelGroundOK = true, wheelMountOK = true, bodyShadowOK = true, tailOK = true;
 const wheelBottoms = [];
 for (const { spec: s, v } of builtCars) {
   v.root.updateMatrixWorld(true);
-  if (v.wheels.length !== 4 || !v.wheels.every((p) => approx(p.position.y, s.wheelRadius))) wheelMountOK = false;
+  const wheelDrop = v.root.userData.wheelDrop || 0;
+  if (v.wheels.length !== 4 || !v.wheels.every((p) => approx(p.position.y, s.wheelRadius - wheelDrop))) wheelMountOK = false;
   if (!v.bodyGroup || !v.root.children.includes(v.bodyGroup) ||
       !v.wheels.every((p) => v.root.children.includes(p) && !v.bodyGroup.children.includes(p))) wheelMountOK = false;
   for (const p of v.wheels) {
@@ -487,12 +488,12 @@ const legacyHL = Number(/CAR_HALF_LENGTH = ([\d.]+)/.exec(mainSrc)[1]);
 const legacyR = Math.hypot(legacyHW, legacyHL / 2) + 0.03;
 check('classic collision matches the legacy 2-Circle constants',
   approx(cc.halfWidth, legacyHW) && approx(cc.halfLength, legacyHL) && approx(cc.radius, legacyR));
-check('four vehicles have distinct driving personalities',
+check('five vehicles have distinct driving personalities',
   sport.maxSpeed > classic.maxSpeed && sport.accel > classic.accel &&
   offroad.mass > classic.mass && camper.length > classic.length);
 const yAssignments = [...mainSrc.matchAll(/car\.position\.y\s*=\s*([^;]+);/g)].map((m) => m[1].trim());
-check('car.position.y locked to 0 on every path',
-  yAssignments.length >= 2 && yAssignments.every((v) => v === '0'));
+check('car.position.y is zero or the declared GLB ground lift on every path',
+  yAssignments.length >= 2 && yAssignments.every((v) => v === '0' || v === 'car.userData.groundLift || 0'));
 check('suspension rotates only body shell, never the whole car',
   /body\.rotation\.x = clamp\(bodyPitch/.test(mainSrc) &&
   /body\.rotation\.z = clamp\(bodyRoll/.test(mainSrc) &&
@@ -610,7 +611,7 @@ check('G key and garage button open the minimal vehicle picker',
   !/stat|bar|progress/.test(/<section class="vehicle-card"[\s\S]*?<\/section>/.exec(read('index.html'))?.[0] || ''));
 check('switch bounce animates bodyGroup only',
   /body\.position\.y = 0\.38 \* Math\.exp\(-6\.5 \* bounceT\)/.test(mainSrc) &&
-  /car\.position\.y = 0;/.test(mainSrc));
+  /car\.position\.y = car\.userData\.groundLift \|\| 0;/.test(mainSrc));
 
 // ---------- 12. P2-1：GPU 草海风摆 + 风格化尘土粒子池 ----------
 const stylizeSrc = read('stylize.js');
@@ -757,12 +758,12 @@ check('night mode drives per-pixel lighting, lamp uniforms and showcase glow',
   /updateNightLights\(\);/.test(mainSrc) &&
   /setShowcaseNightGlow\(night\)/.test(mainSrc) &&
   /export function setShowcaseNightGlow\(on\)/.test(showSrc));
-check('four vehicles expose only real headlights, no ground decals, no three import',
+check('five vehicles expose only real headlights, no ground decals, no three import',
   /headlights/.test(vehiclesSrc) &&
   /headlights, headMat/.test(vehiclesSrc) &&
   !/lightCone|airLights|makeSoftBeamTexture|new THREE\.PlaneGeometry/.test(vehiclesSrc) &&
   !/^\s*import .*three/m.test(vehiclesSrc));
-check('all four built cars have two correctly placed headlights and no light decals',
+check('all five built cars have two correctly placed headlights and no light decals',
   builtCars.every(({ v }) =>
     v.headlights.length === 2 &&
     v.headlights.every((m) => m.isMesh && m.position.z > 0 && m.castShadow) &&
