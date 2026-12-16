@@ -4,17 +4,65 @@ import {
   GARAGE_X, GARAGE_Z, GARAGE_PAD_HALF_W, GARAGE_PAD_HALF_D, BOARD_BACK, BOARD_HALF_W
 } from './showcase.js';
 import { stylizeMaterial, getWindTime } from './stylize.js';
+import { getEnvironmentKit, createKitMaterial } from './environment-assets.js';
+import { baseTerrainHeight, createTerrainField, smoothstep } from './terrain.js';
 
 /* ============================================================
  * env.js · 沙盘环境与统一公路
  * ------------------------------------------------------------
- * 天空渐变穹顶 / 雾 / 草坪 / 远山 / 低模草叶碎石 / 路沿 /
- * 一条连贯的深灰柏油公路（起点与终点圆形环岛收口）/ 松树 / 岩石 / 玩具积木
+ * 天空渐变穹顶 / 雾 / 起伏高度场 / 远景森林与边界密林 / 低模草叶碎石 /
+ * 宽主路 + 接入山脚车库预留地的碎石土路 / 河道 / 松树 / 岩石 / 玩具积木
  * ============================================================ */
 
 export const GROUND_SIZE = 180;
 export const LIMIT = GROUND_SIZE / 2 - 2.5;
 export const HORIZON = 0xf0a978; // 傍晚暖橙地平线，与天空穹顶地平线严格一致，无土黄色断层
+
+// 双道路宽度与预留地：主路为真实几何的双车道公路，碎石路接入山脚车库预留地。
+const MAIN_ROAD_HALF_WIDTH = 3.2;
+const MAIN_ROAD_SHOULDER = 0.7;
+const GRAVEL_ROAD_HALF_WIDTH = 1.72;
+const GRAVEL_ROAD_SHOULDER = 0.55;
+const ROAD_HALF_WIDTH = GRAVEL_ROAD_HALF_WIDTH;
+export const RESERVED_GARAGE = Object.freeze({ x: -78, z: 26, radius: 5.4, y: 0.55 });
+export const RESERVED_EXHIBIT = Object.freeze({ x: 26, z: 2, radius: 7.0, y: 0 });
+const RIVER_SPEC = Object.freeze({
+  halfWidth: 3.1,
+  bankWidth: 2.2,
+  blend: 5.0,
+  bedY: -0.95,
+  bankY: 0.30,
+  waterY: 0.04,
+  collisionRadius: 5.4
+});
+
+// 河道波浪参数：中心峰值 0.04 + 0.160 + 0.055 + 0.025 = 0.28 < 岸顶 0.30；
+// 中心谷值 0.04 - 0.24 = -0.20 > 河床中心 -0.88，波谷不穿底。
+const RIVER_WAVE = Object.freeze({
+  a1: 0.160,          // 主行波
+  a2: 0.055,          // 次行波
+  a3: 0.025,          // 横向波
+  bankEdgeFactor: 0.55,
+  cycles1: 9,         // 主波长约总长的 1/9（约 21m）
+  cycles2: 19,        // 次波长约总长的 1/19（约 10m）
+  speed1: 3.0,        // 主波相位速度 m/s
+  speed2: 4.0,        // 次波相位速度 m/s
+  crossSpeed: 1.1
+});
+// 水面网格的半宽在 0.8–1.0×RIVER_SPEC.halfWidth 之间变化，最窄为 2.48m；
+// 河床横向收到 ±2.45m，保证任何一段河床顶点都处在水面覆盖范围内，不会从水边露出。
+// 高度全部低于理论最低水面 -0.20m：最高外列 -0.30，叠加 ±0.012 抖动后最高 -0.288。
+const RIVER_END_TAPER_LENGTH = 5.0; // 视觉延长段最外端收束长度（米）
+// 水面视觉半宽大于 RIVER_SPEC.halfWidth：水面向两侧铺进河岸坡面，
+// 最终由地形与水面的交线裁出自然岸线，避免出现直截面水边。
+const RIVER_VISUAL_HALF_WIDTH = 5.2;
+// 视觉河道在地图外继续延伸 50m，末端藏进远景林脊和雾里。
+const RIVER_VISUAL_EXTENSION = 50;
+const RIVER_BED_GRAVEL = Object.freeze({
+  lateral: [-2.45, -1.75, -0.88, 0, 0.88, 1.75, 2.45],
+  height: [-0.30, -0.50, -0.72, -0.88, -0.72, -0.50, -0.30],
+  colors: [0x6f6a4c, 0x8a7a5c, 0x5d5140, 0x35382f, 0x5d5140, 0x8a7a5c, 0x6f6a4c]
+});
 
 // 由 main.js 注入的共享状态；函数签名保持简单，便于单元测试提取
 let scene = null;
@@ -28,6 +76,18 @@ let streetlightHeads = []; // 灯头悬空世界坐标（uLamps 用），不是�
 let registerStaticPedestal = () => {};
 let syncObstacleBox = () => {};
 
+// 地形 / 双路 / 河道的运行时数据；buildEnvironment 开始时一次性建立。
+let terrainField = null;
+let mainRoadPlan = null;
+let gravelRoadPlan = null;
+let riverPlan = null;
+let riverWater = null;   // 河道水面动画状态：每帧由 updateRiverWater 推动真实顶点
+let terrainMesh = null;  // 静态 AO 烘焙目标：Terrain_Heightfield 的顶点色
+let terrainBaseColors = null;
+let horizonForestEntries = []; // 边界森林 AO 遮挡源（构建地形时收集）
+let staticAOBakeInfo = null;  // 烘焙统计，便于验证 / 调参
+const riverSamples = [];
+
 export function setupEnvContext(ctx) {
   scene = ctx.scene;
   trees = ctx.trees;
@@ -36,6 +96,20 @@ export function setupEnvContext(ctx) {
   streetlightHeads = [];
   registerStaticPedestal = ctx.registerStaticPedestal;
   syncObstacleBox = ctx.syncObstacleBox;
+}
+
+// 车辆与摆件共用的最终地表高度（包含平台整平、河道下切和道路切坡）。
+export function getTerrainHeightAt(x, z) {
+  return terrainField ? terrainField.heightAt(x, z) : 0;
+}
+
+export function getTerrainNormalAt(x, z) {
+  if (!terrainField) return [0, 1, 0];
+  return terrainField.normalAt(x, z);
+}
+
+export function getRoadInfoAt(x, z) {
+  return terrainField ? terrainField.roadInfoAt(x, z) : null;
 }
 
 // ------------------------------------------------------------
@@ -137,16 +211,16 @@ export function makeGrassTexture(renderer) {
   const data = img.data;
   const ch = (v) => Math.min(255, Math.max(0, v));
   for (let i = 0; i < data.length; i += 4) {
-    const n = (Math.random() - 0.5) * 9;
+    const n = (Math.random() - 0.5) * 4;
     data[i] = ch(data[i] + n * 0.65);
     data[i + 1] = ch(data[i] + n);
     data[i + 2] = ch(data[i + 2] + n * 0.55);
   }
   ctx.putImageData(img, 0, 0);
   // 稀疏无规律细色点，纯随机分布，不形成任何周期性纹理
-  for (let i = 0; i < 2400; i++) {
+  for (let i = 0; i < 1200; i++) {
     ctx.fillStyle = Math.random() > 0.5
-      ? 'rgba(255,255,255,0.022)' : 'rgba(24,42,20,0.03)';
+      ? 'rgba(255,255,255,0.014)' : 'rgba(24,42,20,0.018)';
     ctx.fillRect(Math.random() * size, Math.random() * size, 1, 1);
   }
   const tex = new THREE.CanvasTexture(cv);
@@ -156,95 +230,435 @@ export function makeGrassTexture(renderer) {
   return tex;
 }
 
+function terrainColorAt(x, z, height) {
+  const edge = Math.max(Math.abs(x), Math.abs(z));
+  const dry = smoothstep(0.5, 2.6, height);
+  const rim = smoothstep(72, 88, edge);
+  const grain = 0.5 + 0.5 * Math.sin(x * 0.17 + Math.sin(z * 0.11) * 2.2);
+  return [
+    0.92 + dry * 0.05 - rim * 0.28 + grain * 0.025,
+    0.98 + dry * 0.01 - rim * 0.20 + grain * 0.03,
+    0.84 - dry * 0.08 - rim * 0.24 + grain * 0.02
+  ];
+}
+
 function buildTerrain(renderer) {
   const grassTex = makeGrassTexture(renderer);
+  // 1.5m 网格的真实高度场；中央营地低地沿用 y=0 基准，外围逐渐抬成山丘。
+  const SEGMENTS = 120;
+  const step = GROUND_SIZE / SEGMENTS;
+  const half = GROUND_SIZE / 2;
+  const positions = [];
+  const colors = [];
+  const uvs = [];
+  const indices = [];
+  for (let j = 0; j <= SEGMENTS; j++) {
+    const z = -half + j * step;
+    for (let i = 0; i <= SEGMENTS; i++) {
+      const x = -half + i * step;
+      const y = getTerrainHeightAt(x, z);
+      positions.push(x, y, z);
+      uvs.push((x + half) / GROUND_SIZE, (z + half) / GROUND_SIZE);
+      const c = terrainColorAt(x, z, y);
+      colors.push(c[0], c[1], c[2]);
+    }
+  }
+  const row = SEGMENTS + 1;
+  for (let j = 0; j < SEGMENTS; j++) {
+    for (let i = 0; i < SEGMENTS; i++) {
+      const a = j * row + i;
+      const b = a + 1;
+      const c = a + row;
+      const d = c + 1;
+      indices.push(a, c, b, b, c, d);
+    }
+  }
+  const terrainGeo = new THREE.BufferGeometry();
+  terrainGeo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  terrainGeo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  terrainGeo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  terrainGeo.setIndex(indices);
+  terrainGeo.computeVertexNormals();
   const ground = new THREE.Mesh(
-    new THREE.PlaneGeometry(GROUND_SIZE, GROUND_SIZE),
-    new THREE.MeshStandardMaterial({ map: grassTex, roughness: 1, metalness: 0 })
+    terrainGeo,
+    new THREE.MeshStandardMaterial({
+      color: 0xffffff, map: grassTex, roughness: 1, metalness: 0,
+      vertexColors: true, flatShading: true
+    })
   );
-  ground.rotation.x = -Math.PI / 2;
+  ground.name = 'Terrain_Heightfield';
   ground.receiveShadow = true;
+  terrainMesh = ground;
+  terrainBaseColors = new Float32Array(colors);
   scene.add(ground);
 
-  // 边界外延展地面：与场内完全相同的草绿，不再有突兀色带
+  // 远景地面：保留整张 620m 草地平面，但强制它最先渲染且不写深度。
+  // 这样它只负责地图外背景，不会再把河床/地形/波谷水面深度挡住；
+  // 同时地图边界不会出现背景被挖空的黑/天天空洞。
   const backdrop = new THREE.Mesh(
     new THREE.PlaneGeometry(620, 620),
     new THREE.MeshStandardMaterial({ map: grassTex, roughness: 1, metalness: 0 })
   );
+  backdrop.name = 'Backdrop_GrassUnderlay';
+  backdrop.material.depthWrite = false;
+  // 天空穹顶是 renderOrder -10；背景放在 -9，既在天空之后、又在地形/水体之前。
+  backdrop.renderOrder = -9;
   backdrop.rotation.x = -Math.PI / 2;
   backdrop.position.y = -0.03;
   scene.add(backdrop);
 
-  // 远处 Low-Poly 山脊剪影，靠雾自然融进天际线。
-  // P1-2：46 座山合批为 1 个 InstancedMesh，尺寸/颜色用 setMatrixAt + setColorAt。
-  // 单位锥体几何 + 每实例 scale，共享单一风格化材质。
-  const mountainColors = [0x6f8268, 0x7c8d76, 0x8f9d87, 0xa3ad99];
-  const mountainCount = 26 + 20;
-  const mountains = new THREE.InstancedMesh(
-    new THREE.ConeGeometry(1, 1, 5),
-    new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1, flatShading: true }),
-    mountainCount
-  );
-  const mDummy = new THREE.Object3D();
-  const mColor = new THREE.Color();
-  let mi = 0;
-  for (let ring = 0; ring < 2; ring++) {
-    const count = ring === 0 ? 26 : 20;
-    const radius = ring === 0 ? 155 : 205;
-    for (let i = 0; i < count; i++) {
-      const a = (i / count) * Math.PI * 2 + ring * 0.31;
-      const h = (ring === 0 ? 16 : 24) + Math.random() * (ring === 0 ? 14 : 22);
-      const r = radius + (Math.random() - 0.5) * 26;
-      const baseR = 9 + Math.random() * 11;
-      mDummy.position.set(Math.cos(a) * r, h / 2 - 2, Math.sin(a) * r);
-      mDummy.rotation.set(0, Math.random() * Math.PI, 0);
-      mDummy.scale.set(baseR, h, baseR * (0.78 + Math.random() * 0.4));
-      mDummy.updateMatrix();
-      mountains.setMatrixAt(mi, mDummy.matrix);
-      mountains.setColorAt(mi, mColor.setHex(mountainColors[(i + ring) % mountainColors.length]));
-      mi++;
-    }
-  }
-  mountains.instanceMatrix.needsUpdate = true;
-  if (mountains.instanceColor) mountains.instanceColor.needsUpdate = true;
-  scene.add(mountains);
+  buildForestHorizon();
+}
 
-  // 低矮红白路沿：约 236 段合批为 1 个 InstancedMesh，setColorAt 染红白。
-  const curbGeo = new THREE.BoxGeometry(1.5, 0.3, 0.42);
-  const curbStep = 3;
-  const curbCount = (Math.floor((LIMIT - -LIMIT) / curbStep) + 1) * 2 * 2;
-  const curbs = new THREE.InstancedMesh(
-    curbGeo,
-    new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85 }),
-    curbCount
-  );
-  const cDummy = new THREE.Object3D();
-  const cColor = new THREE.Color();
-  const whiteC = 0xfffaf2;
-  const redC = 0xff6b6b;
-  let ci = 0;
-  for (let v = -LIMIT; v <= LIMIT; v += curbStep) {
-    const col = Math.round((v + LIMIT) / curbStep) % 2 === 0 ? whiteC : redC;
-    for (const edge of [-1, 1]) {
-      cDummy.position.set(v, 0.15, edge * LIMIT);
-      cDummy.rotation.set(0, 0, 0);
-      cDummy.updateMatrix();
-      curbs.setMatrixAt(ci, cDummy.matrix);
-      curbs.setColorAt(ci, cColor.setHex(col));
-      ci++;
-      cDummy.position.set(edge * LIMIT, 0.15, v);
-      cDummy.rotation.set(0, Math.PI / 2, 0);
-      cDummy.updateMatrix();
-      curbs.setMatrixAt(ci, cDummy.matrix);
-      curbs.setColorAt(ci, cColor.setHex(col));
-      ci++;
+// ------------------------------------------------------------
+// 远景与边界植被
+// 不再使用孤立山锥：边界是密林 + 连续林脊，地图外再叠一圈森林山脊。
+// ------------------------------------------------------------
+function seededRandom(seed) {
+  let s = seed >>> 0;
+  return () => {
+    s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
+}
+
+function buildConiferGeometry(tiers) {
+  const positions = [];
+  const colors = [];
+  const indices = [];
+  const sides = 6;
+  for (let tierIndex = 0; tierIndex < tiers.length; tierIndex++) {
+    const tier = tiers[tierIndex];
+    // 静态 AO 烘焙到树冠顶点色：底层冠层较暗，越往上越亮，形成林下遮挡感。
+    const tierShade = 0.74 + 0.26 * (tiers.length > 1 ? tierIndex / (tiers.length - 1) : 1);
+    const ringShade = tierShade * 0.80;
+    const apex = positions.length / 3;
+    positions.push(0, tier.y + tier.h, 0);
+    colors.push(tierShade, tierShade, tierShade);
+    const ring = positions.length / 3;
+    for (let i = 0; i < sides; i++) {
+      const angle = (i / sides) * Math.PI * 2;
+      positions.push(Math.cos(angle) * tier.r, tier.y, Math.sin(angle) * tier.r);
+      colors.push(ringShade, ringShade, ringShade);
+    }
+    for (let i = 0; i < sides; i++) {
+      indices.push(apex, ring + i, ring + ((i + 1) % sides));
     }
   }
-  curbs.count = ci;
-  curbs.instanceMatrix.needsUpdate = true;
-  if (curbs.instanceColor) curbs.instanceColor.needsUpdate = true;
-  curbs.castShadow = true;
-  scene.add(curbs);
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function farRidgeHeight(angle) {
+  return 6.2 + Math.sin(angle * 3 + 0.6) * 2.2 + Math.sin(angle * 7 + 1.7) * 1.1;
+}
+
+function farRidgeProfile(t) {
+  return Math.pow(Math.sin(Math.PI * Math.min(1, Math.max(0, t))), 0.75);
+}
+
+function buildFarRidgeMesh() {
+  const segments = 96;
+  const radii = [132, 146, 160, 176, 200];
+  const positions = [];
+  const colors = [];
+  const indices = [];
+  const baseColor = new THREE.Color(0x334942);
+  const crestColor = new THREE.Color(0x5d735c);
+  for (let rIndex = 0; rIndex < radii.length; rIndex++) {
+    const radius = radii[rIndex];
+    const t = (radius - radii[0]) / (radii[radii.length - 1] - radii[0]);
+    const factor = farRidgeProfile(t);
+    for (let s = 0; s < segments; s++) {
+      const angle = (s / segments) * Math.PI * 2;
+      const height = farRidgeHeight(angle) * factor;
+      positions.push(Math.cos(angle) * radius, -0.05 + height, Math.sin(angle) * radius);
+      const k = Math.min(1, height / 9);
+      const c = baseColor.clone().lerp(crestColor, 0.25 + k * 0.6);
+      colors.push(c.r, c.g, c.b);
+    }
+  }
+  for (let rIndex = 0; rIndex < radii.length - 1; rIndex++) {
+    for (let s = 0; s < segments; s++) {
+      const next = (s + 1) % segments;
+      const a = rIndex * segments + s;
+      const b = rIndex * segments + next;
+      const c = (rIndex + 1) * segments + s;
+      const d = (rIndex + 1) * segments + next;
+      indices.push(a, b, c, b, d, c);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({
+    color: 0xffffff, vertexColors: true, roughness: 1, metalness: 0, flatShading: true
+  }));
+  mesh.name = 'Horizon_ForestRidge';
+  scene.add(mesh);
+}
+
+function buildForestHorizon() {
+  buildFarRidgeMesh();
+  const random = seededRandom(0x51f15e);
+  const entries = [];
+  const coniferVariants = [
+    buildConiferGeometry([
+      { y: 0.0, h: 2.2, r: 1.05 }, { y: 1.0, h: 2.05, r: 0.78 }, { y: 2.0, h: 2.25, r: 0.52 }
+    ]),
+    buildConiferGeometry([
+      { y: 0.0, h: 1.8, r: 1.2 }, { y: 0.9, h: 1.85, r: 0.92 }, { y: 1.8, h: 2.0, r: 0.62 }, { y: 2.7, h: 1.6, r: 0.34 }
+    ])
+  ];
+
+  const pushTree = (x, z, y, scale, color, variant) => {
+    entries.push({ x, z, y, scale, yaw: random() * Math.PI * 2, color, variant });
+  };
+
+  // 紧贴 LIMIT 外侧的密林带：车在 x/z=±87.5 被自然挡住，视觉上是第一排树。
+  // 避让道路终点掉头区、车库预留地、展台预地与河道，避免树长在硬质路面/水面里。
+  const endRoundX = TIMELINE_NODES[2].roadX - 7.5;
+  const endRoundZ = TIMELINE_NODES[2].roadZ + 8;
+  const boundaryAllowed = (x, z) => {
+    if (Math.hypot(x, z) < 9) return false;
+    if (Math.hypot(x - endRoundX, z - endRoundZ) < 9.5) return false;
+    if (onRoadSurface(x, z, 0.5)) return false;
+    if (isInReservedGaragePad(x, z, 0.8) || isInReservedExhibitPad(x, z, 0.8)) return false;
+    if (isInRiverReserve(x, z, 0.6)) return false;
+    return true;
+  };
+  const boundaryGreens = [0x2c4a35, 0x35573d, 0x3e6143, 0x294333, 0x456a4c];
+  for (const side of [-1, 1]) {
+    for (let row = 0; row < 3; row++) {
+      const offset = LIMIT + 0.9 + row * 3.1;
+      for (let along = -108; along <= 108; along += 2.7 + random() * 0.8) {
+        if (random() < 0.08) continue;
+        const outward = side > 0 ? offset + random() * 1.2 : -(offset + random() * 1.2);
+        const cross = along + (random() - 0.5) * 2.0;
+        for (const candidate of [{ x: outward, z: cross }, { x: cross, z: outward }]) {
+          if (!boundaryAllowed(candidate.x, candidate.z)) continue;
+          const y = Math.abs(candidate.x) <= 89.5 && Math.abs(candidate.z) <= 89.5
+            ? getTerrainHeightAt(candidate.x, candidate.z) : 0;
+          pushTree(candidate.x, candidate.z, y, 1.1 + random() * 0.75,
+            boundaryGreens[(random() * boundaryGreens.length) | 0], random() > 0.55 ? 1 : 0);
+        }
+      }
+    }
+  }
+
+  // 远景连绵森林：覆盖 132-200m 的林脊，树冠用雾色偏移形成层次。
+  const farGreens = [0x30483d, 0x395146, 0x40584a, 0x2b4138];
+  for (let k = 0; k < 430; k++) {
+    const angle = random() * Math.PI * 2;
+    const radius = 138 + random() * 52;
+    const t = (radius - 132) / 68;
+    const y = -0.05 + farRidgeHeight(angle) * farRidgeProfile(t);
+    const color = new THREE.Color(farGreens[(random() * farGreens.length) | 0]);
+    color.lerp(new THREE.Color(0x7e9185), 0.16 + random() * 0.18);
+    pushTree(Math.cos(angle) * radius, Math.sin(angle) * radius, y, 1.7 + random() * 1.1, color.getHex(), random() > 0.5 ? 1 : 0);
+  }
+  // 让林冠继续向远处延伸一层，补足天际线边缘。
+  for (let k = 0; k < 170; k++) {
+    const angle = random() * Math.PI * 2;
+    const radius = 202 + random() * 52;
+    const color = new THREE.Color(farGreens[(random() * farGreens.length) | 0]);
+    color.lerp(new THREE.Color(0x8b9b90), 0.38 + random() * 0.12);
+    pushTree(Math.cos(angle) * radius, Math.sin(angle) * radius, 0, 1.1 + random() * 0.7, color.getHex(), random() > 0.5 ? 1 : 0);
+  }
+
+  // 视觉延长段两岸的松林：把水面逐渐夹进林带，并挡住远端的山脊交界。
+  if (riverPlan && riverPlan.visualSamples && riverPlan.visualCore) {
+    const extensionRows = riverPlan.visualExtensionRows || 0;
+    const coreLength = riverPlan.visualCore.length;
+    const extensionRuns = [
+      riverPlan.visualSamples.slice(0, extensionRows),
+      riverPlan.visualSamples.slice(extensionRows + coreLength)
+    ];
+    for (const run of extensionRuns) {
+      for (let i = 0; i < run.length; i += 2) {
+        const sample = run[i];
+        const prev = run[Math.max(0, i - 1)];
+        const next = run[Math.min(run.length - 1, i + 1)];
+        let tx = next.x - prev.x;
+        let tz = next.z - prev.z;
+        const len = Math.hypot(tx, tz) || 1;
+        tx /= len; tz /= len;
+        const nx = -tz;
+        const nz = tx;
+        for (const side of [-1, 1]) {
+          if (random() < 0.18) continue;
+          const lateral = side * (10.5 + random() * 6.5);
+          pushTree(
+            sample.x + nx * lateral,
+            sample.z + nz * lateral,
+            0.01,
+            1.1 + random() * 0.9,
+            boundaryGreens[(random() * boundaryGreens.length) | 0],
+            random() > 0.5 ? 1 : 0
+          );
+        }
+      }
+    }
+  }
+
+  // 只保留地形范围内的边界林，作为地形顶点色 AO 的静态遮挡源；远景林不投到地表。
+  horizonForestEntries = entries
+    .filter((entry) => Math.abs(entry.x) <= 90 && Math.abs(entry.z) <= 90)
+    .map((entry) => ({ x: entry.x, z: entry.z, scale: entry.scale }));
+  const byVariant = [[], []];
+  for (const entry of entries) byVariant[entry.variant].push(entry);
+  const material = new THREE.MeshStandardMaterial({
+    color: 0xffffff, vertexColors: true, roughness: 1, metalness: 0, flatShading: true,
+    side: THREE.DoubleSide
+  });
+  const dummy = new THREE.Object3D();
+  const tempColor = new THREE.Color();
+  coniferVariants.forEach((geometry, variant) => {
+    const list = byVariant[variant];
+    const mesh = new THREE.InstancedMesh(geometry, material, list.length);
+    mesh.name = `Horizon_Forest_${variant}`;
+    mesh.frustumCulled = false;
+    list.forEach((entry, index) => {
+      dummy.position.set(entry.x, entry.y, entry.z);
+      dummy.rotation.set(0, entry.yaw, 0);
+      dummy.scale.setScalar(entry.scale);
+      dummy.updateMatrix();
+      mesh.setMatrixAt(index, dummy.matrix);
+      mesh.setColorAt(index, tempColor.setHex(entry.color));
+    });
+    mesh.instanceMatrix.needsUpdate = true;
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    scene.add(mesh);
+  });
+}
+
+// ------------------------------------------------------------
+// 静态 AO 烘焙（只烘到顶点色，不引入 lightmap 贴图管线）：
+//  - 地形自身凹凸：邻域更高则压暗，形成谷地/坡脚的烘焙遮蔽；
+//  - 静态树冠、岩石、边界密林下沿：按距离平滑衰减压暗地表顶点色；
+//  - 树冠网格本身用顶点色烘出下暗上亮的局部 AO。
+// 所有结果与时间/氛围无关，动态太阳、车影、树摆和水面仍由实时管线负责。
+// ------------------------------------------------------------
+export function bakeStaticVertexAO() {
+  if (!terrainMesh || !terrainBaseColors || staticAOBakeInfo) return staticAOBakeInfo;
+  const startedAt = typeof performance !== 'undefined' ? performance.now() : 0;
+  const geometry = terrainMesh.geometry;
+  const posArray = geometry.attributes.position;
+  const colorArray = geometry.attributes.color;
+  const base = terrainBaseColors;
+  const GRID = 121; // buildTerrain: SEGMENTS=120 → 121×121 顶点
+  const occluders = [];
+  let nearTreeCount = 0;
+  let boundaryForestCount = 0;
+  let rockCount = 0;
+  for (const tree of trees) {
+    if (tree.pivot) {
+      occluders.push({
+        x: tree.x, z: tree.z,
+        radius: 1.65 * (tree.scale || 1.2), strength: 0.32
+      });
+      nearTreeCount++;
+    } else if (tree.kind === 'rock') {
+      occluders.push({
+        x: tree.x, z: tree.z,
+        radius: tree.radius * 1.6 + 0.25, strength: 0.22
+      });
+      rockCount++;
+    }
+  }
+  for (const entry of horizonForestEntries) {
+    occluders.push({
+      x: entry.x, z: entry.z,
+      radius: 1.75 * entry.scale, strength: 0.34
+    });
+    boundaryForestCount++;
+  }
+
+  // 空间桶：每个遮挡体只放一个 6m 桶，查询邻域 3×3 桶。
+  const CELL = 6;
+  const buckets = new Map();
+  for (const occluder of occluders) {
+    const key = `${Math.floor(occluder.x / CELL)},${Math.floor(occluder.z / CELL)}`;
+    let bucket = buckets.get(key);
+    if (!bucket) { bucket = []; buckets.set(key, bucket); }
+    bucket.push(occluder);
+  }
+
+  const selfOffsets = [
+    [-1, 0], [1, 0], [0, -1], [0, 1],
+    [-1, -1], [-1, 1], [1, -1], [1, 1],
+    [-2, 0], [2, 0], [0, -2], [0, 2]
+  ];
+  let minAO = 1;
+  let maxAO = 0;
+  let sumAO = 0;
+  for (let idx = 0; idx < posArray.count; idx++) {
+    const x = posArray.getX(idx);
+    const y = posArray.getY(idx);
+    const z = posArray.getZ(idx);
+    const col = idx % GRID;
+    const row = Math.floor(idx / GRID);
+    // 1) 地形自身凹凸：邻域更高 → 谷地/坡脚 AO。
+    let neighborHeight = 0;
+    let neighborCount = 0;
+    for (const [ox, oz] of selfOffsets) {
+      const nx = Math.min(GRID - 1, Math.max(0, col + ox));
+      const nz = Math.min(GRID - 1, Math.max(0, row + oz));
+      neighborHeight += posArray.getY(nz * GRID + nx);
+      neighborCount++;
+    }
+    const concavity = Math.max(0, neighborHeight / neighborCount - y);
+    const selfAO = 1 - Math.min(0.20, concavity * 0.18);
+
+    // 2) 静态树冠/岩石/边界林下沿的接触阴影。
+    let occlusion = 0;
+    const bx = Math.floor(x / CELL);
+    const bz = Math.floor(z / CELL);
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dz = -1; dz <= 1; dz++) {
+        const bucket = buckets.get(`${bx + dx},${bz + dz}`);
+        if (!bucket) continue;
+        for (const occluder of bucket) {
+          const d = Math.hypot(x - occluder.x, z - occluder.z);
+          if (d >= occluder.radius) continue;
+          const t = 1 - d / occluder.radius;
+          const falloff = t * t * (3 - 2 * t);
+          occlusion = Math.max(occlusion, occluder.strength * falloff);
+        }
+      }
+    }
+    const ao = Math.max(0.48, selfAO * (1 - occlusion));
+    const ci = idx * 3;
+    colorArray.array[ci] = Math.min(1, base[ci] * ao);
+    colorArray.array[ci + 1] = Math.min(1, base[ci + 1] * ao);
+    colorArray.array[ci + 2] = Math.min(1, base[ci + 2] * ao);
+    minAO = Math.min(minAO, ao);
+    maxAO = Math.max(maxAO, ao);
+    sumAO += ao;
+  }
+  colorArray.needsUpdate = true;
+  staticAOBakeInfo = {
+    baked: true,
+    terrainVertices: posArray.count,
+    occluders: occluders.length,
+    nearTrees: nearTreeCount,
+    rocks: rockCount,
+    boundaryForest: boundaryForestCount,
+    minAO, maxAO, averageAO: sumAO / posArray.count,
+    durationMs: typeof performance !== 'undefined' ? performance.now() - startedAt : 0
+  };
+  terrainMesh.userData.staticAO = staticAOBakeInfo;
+  return staticAOBakeInfo;
+}
+
+export function getStaticAOBakeInfo() {
+  return staticAOBakeInfo;
 }
 
 // ------------------------------------------------------------
@@ -285,7 +699,7 @@ export function makeContactShadow(x, z, radius, opacity = 0.3) {
 // 合批为 1 个 InstancedMesh（MeshBasicMaterial + 共享纹理），大幅削减 draw call。
 // 动态阴影（石雕字母倒地后跟随移动、改 opacity）必须走上面的 makeContactShadow。
 let staticShadowPool = null;
-export function makeStaticContactShadow(x, z, radius, opacity = 0.3) {
+export function makeStaticContactShadow(x, z, radius, opacity = 0.3, groundY = 0) {
   if (!staticShadowPool) {
     const CAP = 256;
     staticShadowPool = {
@@ -306,7 +720,7 @@ export function makeStaticContactShadow(x, z, radius, opacity = 0.3) {
   }
   const p = staticShadowPool;
   if (p.count >= p.cap) return null;
-  p.dummy.position.set(x, 0.02, z);
+  p.dummy.position.set(x, groundY + 0.02, z);
   p.dummy.rotation.set(-Math.PI / 2, 0, 0);
   p.dummy.scale.set(radius * 2, radius * 2, 1);
   p.dummy.updateMatrix();
@@ -319,16 +733,6 @@ export function makeStaticContactShadow(x, z, radius, opacity = 0.3) {
   p.mesh.instanceMatrix.needsUpdate = true;
   if (p.mesh.instanceColor) p.mesh.instanceColor.needsUpdate = true;
   return p.mesh;
-}
-
-// 重建环境前清空静态阴影池（避免测试/热重载重复累积）
-export function resetStaticShadows() {
-  if (staticShadowPool) {
-    scene.remove(staticShadowPool.mesh);
-    staticShadowPool.mesh.geometry.dispose();
-    staticShadowPool.mesh.material.dispose();
-    staticShadowPool = null;
-  }
 }
 
 // 车底贴合阴影（AO）专用纹理：中心深灰 → 边缘完全透明的柔和椭圆。
@@ -425,122 +829,34 @@ export function makeWheelContactShadows(
 }
 
 // ------------------------------------------------------------
-// 统一柏油公路：一条连贯 ribbon + 起点/终点圆形环岛，不存在旧米色土路或断头路
+// 双道路：真实几何的主路（6.4m 车行宽度）+ 接入山脚车库预留地的碎石路
+// 主路沿用原时间轴弯道，沥青/路面不再使用 Canvas 贴图；两条路都由高度场切坡。
 // ------------------------------------------------------------
 export const roadSamples = [];
 export let roadCurve = null;
-const ROAD_HALF_WIDTH = 1.72;
+export const gravelRoadSamples = [];
+let gravelRoadCurve = null;
 
-function makeAsphaltTexture(renderer) {
-  const size = 512;
-  const cv = document.createElement('canvas');
-  cv.width = cv.height = size;
-  const ctx = cv.getContext('2d');
-  ctx.fillStyle = '#3e444e';
-  ctx.fillRect(0, 0, size, size);
-  const img = ctx.getImageData(0, 0, size, size);
-  const data = img.data;
-  const ch = (v) => Math.min(255, Math.max(0, v));
-  for (let i = 0; i < data.length; i += 4) {
-    // P1-2：双层噪声 —— 粗基底 + 高频细骨料，柏油颗粒更细腻不发糊
-    const coarse = (Math.random() - 0.5) * 20;
-    const grain = (Math.random() - 0.5) * 12;
-    const n = coarse + grain;
-    data[i] = ch(data[i] + n);
-    data[i + 1] = ch(data[i + 1] + n);
-    data[i + 2] = ch(data[i + 2] + n * 1.05);
+function nearestPathIndex(points, x, z) {
+  let best = 0;
+  let bestD2 = Infinity;
+  for (let i = 0; i < points.length; i++) {
+    const dx = x - points[i].x;
+    const dz = z - points[i].z;
+    const d2 = dx * dx + dz * dz;
+    if (d2 < bestD2) { bestD2 = d2; best = i; }
   }
-  ctx.putImageData(img, 0, 0);
-  // 细骨料亮斑：比原颗粒更小更密，模拟沥青石子反光
-  for (let i = 0; i < 4200; i++) {
-    ctx.fillStyle = Math.random() > 0.55
-      ? 'rgba(214,220,226,0.10)' : 'rgba(14,18,24,0.12)';
-    ctx.fillRect(Math.random() * size, Math.random() * size, 1, 1);
-  }
-  for (let i = 0; i < 2200; i++) {
-    const a = Math.random() * 0.16;
-    ctx.fillStyle = Math.random() > 0.5
-      ? `rgba(220,225,230,${a.toFixed(3)})` : `rgba(18,22,28,${a.toFixed(3)})`;
-    ctx.fillRect(Math.random() * size, Math.random() * size, 1 + Math.random() * 2, 1 + Math.random() * 2);
-  }
-  const tex = new THREE.CanvasTexture(cv);
-  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(1, 28);
-  if (renderer && renderer.capabilities) tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
+  return best;
 }
 
-// 基于 getSpacedPoints 的等弧长采样点构建 ribbon。
-// 法线用前后相邻点的中心差分，避免 getTangent 在曲率突变处跳变造成三角褶皱。
-function appendRoadRibbon(pos, uv, idx, samples, offset, halfWidth, y, i0, i1, step = 1) {
-  const base = pos.length / 3;
-  let n = 0;
-  for (let i = i0; i <= i1; i += step) {
-    const p = samples[i];
-    const prev = samples[Math.max(0, i - 1)];
-    const next = samples[Math.min(samples.length - 1, i + 1)];
-    let tx = next.x - prev.x;
-    let tz = next.z - prev.z;
-    const len = Math.hypot(tx, tz) || 1;
-    tx /= len;
-    tz /= len;
-    const nx = -tz;
-    const nz = tx;
-    pos.push(p.x + nx * (offset - halfWidth), y, p.z + nz * (offset - halfWidth));
-    pos.push(p.x + nx * (offset + halfWidth), y, p.z + nz * (offset + halfWidth));
-    uv.push(0, n / 6, 1, n / 6);
-    if (i + step <= i1) {
-      const a = base + n * 2;
-      idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
-    }
-    n++;
-  }
-}
-
-function makeRoadMesh(pos, uv, idx, mat, order) {
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
-  geo.setIndex(idx);
-  geo.computeVertexNormals();
-  const mesh = new THREE.Mesh(geo, mat);
-  mesh.receiveShadow = true;
-  mesh.renderOrder = order;
-  scene.add(mesh);
-  return mesh;
-}
-
-function addRoundabout(x, z, asphaltMat, lineMat) {
-  const disc = new THREE.Mesh(new THREE.CircleGeometry(ROUNDABOUT_RADIUS, 64), asphaltMat);
-  disc.rotation.x = -Math.PI / 2;
-  disc.position.set(x, 0.019, z);
-  disc.receiveShadow = true;
-  disc.renderOrder = 2;
-  scene.add(disc);
-
-  const rim = new THREE.Mesh(new THREE.RingGeometry(5.75, 5.92, 64), lineMat);
-  rim.rotation.x = -Math.PI / 2;
-  rim.position.set(x, 0.034, z);
-  rim.renderOrder = 3;
-  scene.add(rim);
-
-  const inner = new THREE.Mesh(new THREE.RingGeometry(1.5, 1.62, 48), lineMat);
-  inner.rotation.x = -Math.PI / 2;
-  inner.position.set(x, 0.034, z);
-  inner.renderOrder = 3;
-  scene.add(inner);
-}
-
-export function buildTimelineRoad(renderer) {
+function prepareRoadNetwork() {
   const a = TIMELINE_NODES[0];
   const b = TIMELINE_NODES[1];
   const c = TIMELINE_NODES[2];
   const startRound = { x: 0, z: 0 };
   const endRound = { x: c.roadX - 7.5, z: c.roadZ + 8 };
 
-  // 停车框外侧的公路中心线。右侧停车区之后改为拉宽的大弧线：
-  // 控制点沿弧线均匀铺开，转角被分摊到多个采样点，内侧不再发尖。
+  // 停车框外侧的主路中心线（控制点沿用原路线，保证时间轴停车区/展台关系不变）。
   const ctrl = [
     startRound,
     { x: a.roadX + 1, z: 12 },
@@ -560,44 +876,776 @@ export function buildTimelineRoad(renderer) {
     endRound
   ].map((p) => new THREE.Vector3(p.x, 0, p.z));
 
-  // chordal：弦长参数化，转角处切线过渡自然，不会出现 catmullrom 的尖角褶皱
   const curve = new THREE.CatmullRomCurve3(ctrl, false, 'chordal');
   roadCurve = curve;
-  // 等弧长均匀采样：转弯处内外边线不会因参数密度不均产生自交折角
   const samples = curve.getSpacedPoints(160);
   roadSamples.length = 0;
   for (const p of samples) roadSamples.push([p.x, p.z]);
 
-  const asphaltMat = new THREE.MeshStandardMaterial({
-    map: makeAsphaltTexture(renderer), color: 0xffffff, roughness: 0.96, metalness: 0,
-    transparent: false, side: THREE.DoubleSide, depthWrite: true,
-    polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2
-  });
-  const lineMat = new THREE.MeshBasicMaterial({
-    color: 0xf7f5ee, transparent: false, side: THREE.DoubleSide, depthWrite: true,
-    polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3
-  });
-
-  const rp = [], ru = [], ri = [];
-  appendRoadRibbon(rp, ru, ri, samples, 0, ROAD_HALF_WIDTH, 0.02, 0, 160);
-  makeRoadMesh(rp, ru, ri, asphaltMat, 2);
-
-  // 边线从环岛外侧开始/收尾，不在 START 广场里画硬邦邦的直线
-  const ep = [], eu = [], ei = [];
-  appendRoadRibbon(ep, eu, ei, samples, -ROAD_HALF_WIDTH + 0.12, 0.055, 0.034, 9, 151);
-  appendRoadRibbon(ep, eu, ei, samples, ROAD_HALF_WIDTH - 0.12, 0.055, 0.034, 9, 151);
-  makeRoadMesh(ep, eu, ei, lineMat, 3);
-
-  // 中心虚线：等弧长分段，起点留出 START 环岛，终点留出掉头广场
-  const dp = [], du = [], di = [];
-  for (let i = 14; i < 150; i += 7) {
-    appendRoadRibbon(dp, du, di, samples, 0, 0.05, 0.036, i, Math.min(i + 4, 150));
+  // 主路纵向高程：起点、三个停车节点和终点回落到 y=0；
+  // 段间用 sin² 拱起 0.9 / 1.2 / 0.7m，最大纵坡约 7.3%，保证车辆可平顺爬坡。
+  const rawAnchors = [
+    0,
+    nearestPathIndex(samples, a.roadX, a.roadZ),
+    nearestPathIndex(samples, b.roadX, b.roadZ),
+    nearestPathIndex(samples, c.roadX, c.roadZ),
+    samples.length - 1
+  ];
+  const anchors = [];
+  for (const value of rawAnchors) {
+    if (!anchors.length || value > anchors[anchors.length - 1]) anchors.push(value);
   }
-  makeRoadMesh(dp, du, di, lineMat, 4);
+  const peaks = [0.9, 1.2, 0.7, 0.0];
+  const elevation = new Array(samples.length).fill(0);
+  for (let segment = 0; segment < anchors.length - 1; segment++) {
+    const start = anchors[segment];
+    const end = anchors[segment + 1];
+    const span = Math.max(1, end - start);
+    const peak = peaks[segment] ?? 0;
+    for (let i = start; i <= end; i++) {
+      const u = (i - start) / span;
+      elevation[i] = peak * Math.sin(Math.PI * u) ** 2;
+    }
+  }
+  mainRoadPlan = {
+    name: 'main-road', kind: 'main',
+    halfWidth: MAIN_ROAD_HALF_WIDTH, shoulder: MAIN_ROAD_SHOULDER, blend: 3.4,
+    samples: samples.map((p, i) => ({
+      x: p.x, z: p.z, y: elevation[i],
+      halfWidth: MAIN_ROAD_HALF_WIDTH, shoulder: MAIN_ROAD_SHOULDER, kind: 'main'
+    }))
+  };
 
-  addRoundabout(startRound.x, startRound.z, asphaltMat, lineMat);
-  addRoundabout(endRound.x, endRound.z, asphaltMat, lineMat);
+  // 碎石路：从主路节点二分出，穿过西侧草坡，抵达西/北山脚的车库预留地。
+  const junctionIndex = nearestPathIndex(samples, -36, 49);
+  const junction = samples[junctionIndex];
+  const junctionY = elevation[junctionIndex];
+  const gCtrl = [
+    { x: junction.x, z: junction.z },
+    { x: -48, z: 43 },
+    { x: -60, z: 36 },
+    { x: -70, z: 30 },
+    { x: RESERVED_GARAGE.x, z: RESERVED_GARAGE.z }
+  ].map((p) => new THREE.Vector3(p.x, 0, p.z));
+  const gCurve = new THREE.CatmullRomCurve3(gCtrl, false, 'chordal');
+  gravelRoadCurve = gCurve;
+  const gPoints = gCurve.getSpacedPoints(80);
+  gravelRoadSamples.length = 0;
+  for (const p of gPoints) gravelRoadSamples.push([p.x, p.z]);
+  const gElevation = gPoints.map((p, i) => {
+    const u = i / Math.max(1, gPoints.length - 1);
+    return junctionY + (RESERVED_GARAGE.y - junctionY) * u + 0.28 * Math.sin(Math.PI * u) ** 2;
+  });
+  gravelRoadPlan = {
+    name: 'gravel-road', kind: 'gravel',
+    halfWidth: GRAVEL_ROAD_HALF_WIDTH, shoulder: GRAVEL_ROAD_SHOULDER, blend: 2.8,
+    samples: gPoints.map((p, i) => ({
+      x: p.x, z: p.z, y: gElevation[i],
+      halfWidth: GRAVEL_ROAD_HALF_WIDTH, shoulder: GRAVEL_ROAD_SHOULDER, kind: 'gravel'
+    }))
+  };
+}
+
+function prepareRiver() {
+  const ctrl = [
+    { x: -92, z: -75 }, { x: -64, z: -79 }, { x: -36, z: -76 },
+    { x: -8, z: -80 }, { x: 20, z: -77 }, { x: 50, z: -81 },
+    { x: 92, z: -77 }
+  ].map((p) => new THREE.Vector3(p.x, 0, p.z));
+  const curve = new THREE.CatmullRomCurve3(ctrl, false, 'chordal');
+  const points = curve.getSpacedPoints(72);
+  riverSamples.length = 0;
+  for (const p of points) riverSamples.push({ x: p.x, z: p.z });
+
+  // 水面视觉网格单独按目标行距 ~1.79m 重采样，不改动地形下切/碰撞使用的 72 段原路径。
+  // 约 21m 主波可得到 ~12 个采样点，约 10m 次波约 5.6 个采样点。
+  const visualLength = curve.getLength();
+  const visualSegments = Math.max(2, Math.round(visualLength / 1.79));
+  const visualPoints = curve.getSpacedPoints(visualSegments);
+  const visualCore = visualPoints.map((p) => ({ x: p.x, z: p.z }));
+  const visualRowSpacing = visualLength / visualSegments;
+
+  // 只给视觉水面/河床加一段地图外延长线，不改动地形下切、碰撞与可行车范围。
+  // 远端延伸到半径约 160m，被 132-200m 的远景林脊挡住并在雾里收束。
+  const extensionRows = Math.max(1, Math.ceil(RIVER_VISUAL_EXTENSION / visualRowSpacing));
+  const extendVisual = (end, inward, bendSign) => {
+    let dx = end.x - inward.x;
+    let dz = end.z - inward.z;
+    const len = Math.hypot(dx, dz) || 1;
+    dx /= len; dz /= len;
+    const nx = -dz;
+    const nz = dx;
+    const list = [];
+    for (let i = 1; i <= extensionRows; i++) {
+      const distance = i * visualRowSpacing;
+      const t = Math.min(1, distance / RIVER_VISUAL_EXTENSION);
+      const bend = bendSign * 5.2 * t * t;
+      list.push({
+        x: end.x + dx * distance + nx * bend,
+        z: end.z + dz * distance + nz * bend
+      });
+    }
+    return list;
+  };
+  const leftExtension = extendVisual(visualCore[0], visualCore[1], 1).reverse();
+  const rightExtension = extendVisual(
+    visualCore[visualCore.length - 1], visualCore[visualCore.length - 2], -1
+  );
+  const visualSamples = [...leftExtension, ...visualCore, ...rightExtension];
+
+  riverPlan = {
+    curve,
+    samples: riverSamples,
+    visualSamples,
+    visualCore,
+    visualLength,
+    visualSegments,
+    visualRowSpacing,
+    visualExtensionRows: extensionRows,
+    halfWidth: RIVER_SPEC.halfWidth,
+    bankWidth: RIVER_SPEC.bankWidth,
+    blend: RIVER_SPEC.blend,
+    bedY: RIVER_SPEC.bedY,
+    bankY: RIVER_SPEC.bankY
+  };
+}
+
+function prepareTerrainField() {
+  const pads = [
+    { x: 0, z: 0, radius: 8.0, y: 0, blend: 4.0 },
+    { x: TIMELINE_NODES[2].roadX - 7.5, z: TIMELINE_NODES[2].roadZ + 8, radius: 8.0, y: 0, blend: 4.0 },
+    { x: GARAGE_X, z: GARAGE_Z, halfW: 9.0, halfD: 8.2, y: 0, blend: 3.5 },
+    { x: 18, z: -8, halfW: 16.0, halfD: 5.0, y: 0, blend: 3.0 },
+    { x: RESERVED_GARAGE.x, z: RESERVED_GARAGE.z, radius: 5.8, y: RESERVED_GARAGE.y, blend: 3.5 },
+    { x: RESERVED_EXHIBIT.x, z: RESERVED_EXHIBIT.z, radius: 7.0, y: RESERVED_EXHIBIT.y, blend: 3.0 },
+    { x: 50, z: 8, radius: 4.5, y: 0, blend: 3.0 }
+  ];
+  for (const node of TIMELINE_NODES) {
+    pads.push({ x: node.x, z: node.z + 1.8, halfW: 5.2, halfD: 6.0, y: 0, blend: 4.0 });
+  }
+  terrainField = createTerrainField({
+    roads: [mainRoadPlan, gravelRoadPlan],
+    pads,
+    river: riverPlan
+  });
+}
+
+// 单条道路的横断面：路肩/路缘/车辙/路拱，每列的 y 偏移和顶点色随列写入。
+function mainRoadSections() {
+  return [
+    { k: 'shoulder', off: -1, y: -0.030, color: [0.11, 0.086, 0.05] },
+    { k: 'edge', off: -1, y: 0.000, color: [0.038, 0.041, 0.045] },
+    { k: 'lane', off: -0.45, y: 0.014, color: [0.066, 0.071, 0.076] },
+    { k: 'lane', off: 0, y: 0.026, color: [0.052, 0.057, 0.062] },
+    { k: 'lane', off: 0.45, y: 0.014, color: [0.070, 0.075, 0.080] },
+    { k: 'edge', off: 1, y: 0.000, color: [0.036, 0.039, 0.043] },
+    { k: 'shoulder', off: 1, y: -0.030, color: [0.10, 0.078, 0.046] }
+  ];
+}
+
+function gravelRoadSections(sample, index = 0) {
+  const jitter = (column) => Math.sin(index * 1.37 + column * 1.91) * 0.006;
+  return [
+    { k: 'shoulder', off: -1, y: -0.022 + jitter(0), color: [0.21, 0.16, 0.095] },
+    { k: 'edge', off: -1, y: -0.004 + jitter(1), color: [0.25, 0.195, 0.12] },
+    { k: 'rut', off: -0.40, y: -0.022 + jitter(2), color: [0.16, 0.118, 0.068] },
+    { k: 'crown', off: 0, y: 0.018 + jitter(3), color: [0.285, 0.225, 0.145] },
+    { k: 'rut', off: 0.40, y: -0.022 + jitter(4), color: [0.17, 0.125, 0.072] },
+    { k: 'edge', off: 1, y: -0.004 + jitter(5), color: [0.25, 0.195, 0.12] },
+    { k: 'shoulder', off: 1, y: -0.022 + jitter(6), color: [0.20, 0.155, 0.09] }
+  ];
+}
+
+function buildRoadRibbon(samples, sectionsFn, material, name, options = {}) {
+  const positions = [];
+  const colors = [];
+  const indices = [];
+  const sections = samples.map((sample, index) => ({ sample, sections: sectionsFn(sample, index) }));
+  const rows = sections.length;
+  const columns = sections[0].sections.length;
+  const grain = options.grain || 0;
+  for (let i = 0; i < rows; i++) {
+    const sample = sections[i].sample;
+    const prev = samples[Math.max(0, i - 1)];
+    const next = samples[Math.min(samples.length - 1, i + 1)];
+    let tx = next.x - prev.x;
+    let tz = next.z - prev.z;
+    const len = Math.hypot(tx, tz) || 1;
+    tx /= len; tz /= len;
+    const nx = -tz;
+    const nz = tx;
+    const core = sample.halfWidth;
+    const shoulder = sample.shoulder;
+    for (let c = 0; c < sections[i].sections.length; c++) {
+      const section = sections[i].sections[c];
+      const lateral = section.k === 'shoulder'
+        ? Math.sign(section.off) * (core + shoulder)
+        : section.off * core;
+      positions.push(sample.x + nx * lateral, sample.y + section.y + 0.055, sample.z + nz * lateral);
+      const shade = 0.94 + 0.06 * Math.sin(i * 0.63 + lateral * 0.39);
+      const grainShade = grain ? 1 + Math.sin(i * 12.9898 + c * 78.233) * 0.5 * grain : 1;
+      colors.push(section.color[0] * shade * grainShade, section.color[1] * shade * grainShade, section.color[2] * shade * grainShade);
+    }
+  }
+  for (let i = 0; i < rows - 1; i++) {
+    for (let c = 0; c < columns - 1; c++) {
+      const a = i * columns + c;
+      const b = a + 1;
+      const d = a + columns;
+      const e = d + 1;
+      indices.push(a, b, d, b, e, d);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  const mesh = new THREE.Mesh(geo, material);
+  mesh.name = name;
+  mesh.receiveShadow = true;
+  mesh.renderOrder = 2;
+  scene.add(mesh);
+  return mesh;
+}
+
+// 主路拱高（与 mainRoadSections 的三段折线一致）；几何标线沿用同一高度再略微抬高。
+function markingCrown(lateral, halfWidth) {
+  const t = Math.min(1, Math.abs(lateral) / halfWidth);
+  return t <= 0.45
+    ? 0.026 + (0.014 - 0.026) * (t / 0.45)
+    : 0.014 * (1 - (t - 0.45) / 0.55);
+}
+function markingFrame(samples, i) {
+  const sample = samples[i];
+  const prev = samples[Math.max(0, i - 1)];
+  const next = samples[Math.min(samples.length - 1, i + 1)];
+  let tx = next.x - prev.x;
+  let tz = next.z - prev.z;
+  const len = Math.hypot(tx, tz) || 1;
+  tx /= len; tz /= len;
+  return { sample, nx: -tz, nz: tx };
+}
+
+function appendMarkingStrip(positions, colors, samples, i0, i1, lateralCenter, width, color) {
+  for (let i = i0; i < i1; i++) {
+    const a = markingFrame(samples, i);
+    const b = markingFrame(samples, i + 1);
+    const aL = lateralCenter - width / 2;
+    const aR = lateralCenter + width / 2;
+    const corners = [
+      [a, aL], [a, aR], [b, aL], [b, aR]
+    ];
+    const p = corners.map(([frame, lateral]) => [
+      frame.sample.x + frame.nx * lateral,
+      frame.sample.y + 0.055 + Math.max(0, markingCrown(lateral, frame.sample.halfWidth)) + 0.009,
+      frame.sample.z + frame.nz * lateral
+    ]);
+    // 非索引四边形：每个标线面独立，贴合每段路拱与纵坡且不产生跨面拉伸色。
+    positions.push(...p[0], ...p[1], ...p[2], ...p[1], ...p[3], ...p[2]);
+    for (let k = 0; k < 6; k++) colors.push(color.r, color.g, color.b);
+  }
+}
+
+function buildMainRoadMarkings(samples) {
+  if (!samples || samples.length < 20) return null;
+  const positions = [];
+  const colors = [];
+  const edgeColor = new THREE.Color(0xe7e1d3);
+  const centerColor = new THREE.Color(0xe9d5a0);
+  const start = 8;
+  const end = samples.length - 8;
+  // 路缘/边线：两侧连续实线，内缩 0.22m，宽 0.12m。
+  for (const side of [-1, 1]) {
+    const frame = markingFrame(samples, Math.floor((start + end) / 2));
+    const lateral = side * (frame.sample.halfWidth - 0.22);
+    appendMarkingStrip(positions, colors, samples, start, end, lateral, 0.12, edgeColor);
+  }
+  // 车道分隔线：暖白虚线，约 2.6m 线段 + 4.3m 间隔（8 个采样步长，周期约 6.9m）。
+  for (let dashStart = 12; dashStart < end; dashStart += 8) {
+    const dashEnd = Math.min(dashStart + 3, end);
+    if (dashEnd - dashStart >= 1) {
+      appendMarkingStrip(positions, colors, samples, dashStart, dashEnd, 0, 0.12, centerColor);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geo.computeVertexNormals();
+  const mat = new THREE.MeshBasicMaterial({
+    vertexColors: true, side: THREE.DoubleSide, toneMapped: false,
+    polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4,
+    depthWrite: false
+  });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.name = 'MainRoad_Markings';
+  mesh.renderOrder = 4;
+  scene.add(mesh);
+  return mesh;
+}
+
+function buildGravelPebbles(samples) {
+  if (!samples || samples.length < 10) return null;
+  const COUNT = 160;
+  const geometry = new THREE.IcosahedronGeometry(0.055, 0);
+  const material = new THREE.MeshStandardMaterial({
+    color: 0xffffff, roughness: 1, metalness: 0, flatShading: true
+  });
+  const mesh = new THREE.InstancedMesh(geometry, material, COUNT);
+  mesh.name = 'Gravel_Pebbles';
+  mesh.castShadow = false;
+  mesh.receiveShadow = true;
+  const dummy = new THREE.Object3D();
+  const color = new THREE.Color();
+  const rng = seededRandom(0x51a7e1);
+  const palette = [0x8b7a60, 0x9f8d6d, 0x766a55, 0xad9a79, 0x665f51];
+  for (let i = 0; i < COUNT; i++) {
+    const sampleIndex = 3 + Math.floor(rng() * (samples.length - 6));
+    const frame = markingFrame(samples, sampleIndex);
+    const sample = frame.sample;
+    const lateral = (rng() * 2 - 1) * (sample.halfWidth - 0.1);
+    const t = Math.abs(lateral) / sample.halfWidth;
+    const yOff = 0.018 - t * 0.034;
+    dummy.position.set(
+      sample.x + frame.nx * lateral,
+      sample.y + 0.055 + yOff + 0.012,
+      sample.z + frame.nz * lateral
+    );
+    dummy.rotation.set(rng() * 0.8, rng() * Math.PI * 2, rng() * 0.8);
+    const scale = 0.45 + rng() * 1.0;
+    dummy.scale.set(scale, scale * 0.55, scale);
+    dummy.updateMatrix();
+    mesh.setMatrixAt(i, dummy.matrix);
+    mesh.setColorAt(i, color.setHex(palette[(rng() * palette.length) | 0]));
+  }
+  mesh.instanceMatrix.needsUpdate = true;
+  if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+  scene.add(mesh);
+  return mesh;
+}
+
+function addRoadPad(x, z, radius, material, name, y = 0.026) {
+  const disc = new THREE.Mesh(new THREE.CircleGeometry(radius, 64), material);
+  disc.rotation.x = -Math.PI / 2;
+  disc.position.set(x, y, z);
+  disc.receiveShadow = true;
+  disc.renderOrder = 2;
+  disc.name = name;
+  scene.add(disc);
+  return disc;
+}
+
+export function buildTimelineRoad(renderer) {
+  if (!mainRoadPlan || !gravelRoadPlan) return null;
+  const mainMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff, vertexColors: true, roughness: 0.97, metalness: 0.02,
+    flatShading: true
+  });
+  const gravelMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff, vertexColors: true, roughness: 1.0, metalness: 0,
+    flatShading: true
+  });
+  buildRoadRibbon(mainRoadPlan.samples, () => mainRoadSections(), mainMat, 'MainRoad_Ribbon', { grain: 0.035 });
+  buildRoadRibbon(gravelRoadPlan.samples, (sample, index) => gravelRoadSections(sample, index), gravelMat, 'GravelRoad_Ribbon', { grain: 0.28 });
+  buildMainRoadMarkings(mainRoadPlan.samples);
+  buildGravelPebbles(gravelRoadPlan.samples);
+
+  const startRound = { x: 0, z: 0 };
+  const endRound = { x: TIMELINE_NODES[2].roadX - 7.5, z: TIMELINE_NODES[2].roadZ + 8 };
+  const padMat = new THREE.MeshStandardMaterial({ color: 0x41474b, roughness: 0.98, metalness: 0.01 });
+  addRoadPad(startRound.x, startRound.z, ROUNDABOUT_RADIUS, padMat, 'MainRoad_StartPad');
+  addRoadPad(endRound.x, endRound.z, ROUNDABOUT_RADIUS, padMat, 'MainRoad_EndPad');
+  const garagePad = new THREE.MeshStandardMaterial({ color: 0x816b4d, roughness: 1.0, metalness: 0 });
+  addRoadPad(RESERVED_GARAGE.x, RESERVED_GARAGE.z, 5.0, garagePad, 'ReservedGaragePad', RESERVED_GARAGE.y + 0.027);
+  const exhibitPad = new THREE.MeshStandardMaterial({ color: 0x746451, roughness: 1.0, metalness: 0 });
+  addRoadPad(RESERVED_EXHIBIT.x, RESERVED_EXHIBIT.z, 6.4, exhibitPad, 'ReservedExhibitPad', 0.026);
   return { startRound, endRound };
+}
+
+// 独立河床：湿泥/砾石 7 列截面，半宽 2.45m（全宽 4.9m），严格落在最窄水面内；
+// 中心 -0.88m，向两侧抬升至 -0.30m；整体低于理论最低波谷 -0.20m，
+// 同时高于地形下切面 -0.95m，保证波谷不穿底、河床不从水边露出。
+function buildRiverBed() {
+  if (!riverPlan || !riverPlan.visualSamples || !riverPlan.visualSamples.length) return null;
+  const src = riverPlan.visualSamples;
+  const bedSamples = [];
+  for (let i = 0; i < src.length; i += 2) bedSamples.push(src[i]);
+  if (bedSamples[bedSamples.length - 1] !== src[src.length - 1]) {
+    bedSamples.push(src[src.length - 1]);
+  }
+  const { lateral, height, colors: hexColors } = RIVER_BED_GRAVEL;
+  const palette = hexColors.map((hex) => new THREE.Color(hex));
+  const positions = [];
+  const colors = [];
+  const bedRowSpacing = (riverPlan.visualRowSpacing || 1.79) * 2;
+  const grid = bedSamples.map((sample, row) => {
+    const prev = bedSamples[Math.max(0, row - 1)];
+    const next = bedSamples[Math.min(bedSamples.length - 1, row + 1)];
+    let tx = next.x - prev.x;
+    let tz = next.z - prev.z;
+    const len = Math.hypot(tx, tz) || 1;
+    tx /= len; tz /= len;
+    const nx = -tz;
+    const nz = tx;
+    // 河床端头与水面同步收束到中心线，避免露出矩形端截面。
+    const endTaper = smoothstep(
+      0, RIVER_END_TAPER_LENGTH,
+      Math.min(row, bedSamples.length - 1 - row) * bedRowSpacing
+    );
+    const cells = [];
+    for (let c = 0; c < lateral.length; c++) {
+      const jitter = Math.sin(row * 1.37 + c * 2.13) * 0.012;
+      cells.push({
+        x: sample.x + nx * lateral[c] * endTaper,
+        y: height[c] + jitter,
+        z: sample.z + nz * lateral[c] * endTaper
+      });
+    }
+    return cells;
+  });
+  const pushFace = (a, b, c, color) => {
+    positions.push(a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z);
+    for (let k = 0; k < 3; k++) colors.push(color.r, color.g, color.b);
+  };
+  for (let row = 0; row < grid.length - 1; row++) {
+    for (let c = 0; c < lateral.length - 1; c++) {
+      const p00 = grid[row][c];
+      const p01 = grid[row][c + 1];
+      const p10 = grid[row + 1][c];
+      const p11 = grid[row + 1][c + 1];
+      const base = palette[c].clone().lerp(palette[c + 1], 0.5);
+      const shadeA = 0.90 + 0.12 * (0.5 + 0.5 * Math.sin(row * 2.3 + c * 1.7));
+      pushFace(p00, p01, p10, base.clone().multiplyScalar(shadeA));
+      pushFace(p01, p11, p10, base.clone().multiplyScalar(shadeA * 0.92));
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geo.computeVertexNormals();
+  const mat = stylizeMaterial(new THREE.MeshStandardMaterial({
+    color: 0xffffff, vertexColors: true, roughness: 0.96, metalness: 0,
+    flatShading: true, side: THREE.DoubleSide
+  }));
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.name = 'River_Bed';
+  mesh.receiveShadow = true;
+  mesh.renderOrder = 1;
+  scene.add(mesh);
+  return mesh;
+}
+
+// 地图外的视觉延长段没有高度场河岸，需要补一圈低多边形草土岸，
+// 否则加宽的河道会像一条悬在草地背景上的水带。
+function buildRiverEndBanks() {
+  if (!riverPlan || !riverPlan.visualSamples || !riverPlan.visualCore) return null;
+  const core = riverPlan.visualCore;
+  const extensionRows = riverPlan.visualExtensionRows || 0;
+  const allSamples = riverPlan.visualSamples;
+  const leftExtension = allSamples.slice(0, extensionRows);
+  const rightExtension = allSamples.slice(extensionRows + core.length);
+  const half = GROUND_SIZE / 2;
+  const leftCore = core.filter((sample) => sample.x <= -half);
+  const rightCore = core.filter((sample) => sample.x >= half);
+  const bankRuns = [
+    [...leftExtension, ...leftCore],
+    [...rightCore, ...rightExtension]
+  ];
+  // 宽缓的远景河谷坡面：内缘与主河道岸顶同高，向外逐渐回落到背景平面。
+  // 最外列高度 = 背景平面的 -0.03m，并使用相同的世界 UV，使贴图与背景无缝衔接。
+  const heights = [0.30, 0.18, 0.06, -0.01, -0.03];
+  const bankTones = [
+    [0.72, 0.74, 0.57],
+    [0.84, 0.86, 0.70],
+    [0.94, 0.95, 0.86],
+    [1, 1, 1],
+    [1, 1, 1]
+  ];
+  const banks = [
+    { lateral: [-4.75, -6.5, -10.0, -16.0, -26.0] },
+    { lateral: [4.75, 6.5, 10.0, 16.0, 26.0] }
+  ];
+  const terrainMap = terrainMesh && terrainMesh.material ? terrainMesh.material.map : null;
+  const positions = [];
+  const colors = [];
+  const uvs = [];
+  const indices = [];
+  for (const run of bankRuns) {
+    if (run.length < 2) continue;
+    for (const bank of banks) {
+      const base = positions.length / 3;
+      const cols = bank.lateral.length;
+      for (let row = 0; row < run.length; row++) {
+        const sample = run[row];
+        const prev = run[Math.max(0, row - 1)];
+        const next = run[Math.min(run.length - 1, row + 1)];
+        let tx = next.x - prev.x;
+        let tz = next.z - prev.z;
+        const len = Math.hypot(tx, tz) || 1;
+        tx /= len; tz /= len;
+        const nx = -tz;
+        const nz = tx;
+        for (let c = 0; c < cols; c++) {
+          const x = sample.x + nx * bank.lateral[c];
+          const z = sample.z + nz * bank.lateral[c];
+          const shade = 0.94 + 0.06 * Math.sin(row * 1.71 + c * 2.13);
+          positions.push(x, heights[c], z);
+          colors.push(
+            bankTones[c][0] * shade,
+            bankTones[c][1] * shade,
+            bankTones[c][2] * shade
+          );
+          uvs.push((x + 310) / 620, 1 - (z + 310) / 620);
+        }
+      }
+      for (let row = 0; row < run.length - 1; row++) {
+        for (let c = 0; c < cols - 1; c++) {
+          const a = base + row * cols + c;
+          const b = a + 1;
+          const d = a + cols;
+          const e = d + 1;
+          indices.push(a, d, b, b, d, e);
+        }
+      }
+    }
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geometry.setIndex(indices);
+  geometry.computeVertexNormals();
+  const material = stylizeMaterial(new THREE.MeshStandardMaterial({
+    color: 0xffffff, map: terrainMap, vertexColors: true, roughness: 1, metalness: 0,
+    flatShading: true, side: THREE.DoubleSide
+  }));
+  const mesh = new THREE.Mesh(geometry, material);
+  mesh.name = 'River_EndBanks';
+  mesh.receiveShadow = true;
+  scene.add(mesh);
+  return mesh;
+}
+
+function buildRiver(renderer) {
+  if (!riverPlan) return null;
+  const samples = riverPlan.samples;
+  // 低面数但真实建模的河道水面：非索引三角面 + 每面颜色，后续由 updateRiverWater
+  // 每帧直接改写顶点高度/颜色，让波峰沿河道方向推进，而不是一张静态多边形图。
+  const meshSamples = riverPlan.visualSamples;
+  const widthDivisions = 4;
+  const rowSpacing = riverPlan.visualRowSpacing || 1.79;
+  const deep = new THREE.Color(0x2f6673);
+  const shallow = new THREE.Color(0x79b4a6);
+  const grid = meshSamples.map((sample, row) => {
+    const prev = meshSamples[Math.max(0, row - 1)];
+    const next = meshSamples[Math.min(meshSamples.length - 1, row + 1)];
+    let tx = next.x - prev.x;
+    let tz = next.z - prev.z;
+    const len = Math.hypot(tx, tz) || 1;
+    tx /= len; tz /= len;
+    const nx = -tz;
+    const nz = tx;
+    // 水体铺到河岸坡面内部，由地形与水面的交线自然裁出岸线；
+    // 网格最外端只保留极窄的收束，且藏在林脊和雾后。
+    const endTaper = smoothstep(
+      0, RIVER_END_TAPER_LENGTH,
+      Math.min(row, meshSamples.length - 1 - row) * rowSpacing
+    );
+    const width = RIVER_VISUAL_HALF_WIDTH * endTaper;
+    const cells = [];
+    for (let c = 0; c <= widthDivisions; c++) {
+      const t = c / widthDivisions * 2 - 1;
+      cells.push({
+        x: sample.x + nx * t * width,
+        y: RIVER_SPEC.waterY,
+        z: sample.z + nz * t * width,
+        t
+      });
+    }
+    return cells;
+  });
+  const positions = [];
+  const colors = [];
+  const vertexMeta = []; // 每个顶点保存 (row, col)，更新时用同一函数保证共享边不裂缝
+  const faces = [];      // 每个三角面的基础色与流动采样坐标
+  const pushVertex = (cell, row, col, color) => {
+    positions.push(cell.x, RIVER_SPEC.waterY, cell.z);
+    colors.push(color.r, color.g, color.b);
+    vertexMeta.push(row, col);
+  };
+  const pushTriangle = (a, ar, ac, b, br, bc, c, cr, cc, faceColor, row, s) => {
+    pushVertex(a, ar, ac, faceColor);
+    pushVertex(b, br, bc, faceColor);
+    pushVertex(c, cr, cc, faceColor);
+    faces.push({ base: faceColor.clone(), row, s });
+  };
+  const faceColorFor = (cells) => {
+    const mix = Math.min(1, cells.reduce((sum, cell) => sum + Math.abs(cell.t), 0) / cells.length * 0.85);
+    return shallow.clone().lerp(deep, mix);
+  };
+  const rowCount = grid.length;
+  const colCount = widthDivisions + 1;
+  for (let row = 0; row < rowCount - 1; row++) {
+    for (let c = 0; c < widthDivisions; c++) {
+      const p00 = grid[row][c];
+      const p01 = grid[row][c + 1];
+      const p10 = grid[row + 1][c];
+      const p11 = grid[row + 1][c + 1];
+      const s = (c + 0.5) / widthDivisions * 2 - 1;
+      const faceA = faceColorFor([p00, p01, p10]);
+      const faceB = faceColorFor([p01, p11, p10]);
+      // 与旧索引绕序保持一致：a-b-d / b-e-d；非索引顶点分别记录 row/col。
+      pushTriangle(p00, row, c, p01, row, c + 1, p10, row + 1, c, faceA, row, s);
+      pushTriangle(p01, row, c + 1, p11, row + 1, c + 1, p10, row + 1, c, faceB, row, s);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geo.computeVertexNormals();
+  const waterMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff, vertexColors: true, transparent: true, opacity: 0.82,
+    roughness: 0.58, metalness: 0, side: THREE.DoubleSide, depthWrite: false,
+    flatShading: true
+  });
+  const stylizedMat = stylizeMaterial(waterMat);
+  const stylizedCompile = stylizedMat.onBeforeCompile;
+  const stylizedCacheKey = stylizedMat.customProgramCacheKey;
+  stylizedMat.onBeforeCompile = (shader) => {
+    stylizedCompile(shader);
+    shader.uniforms.uTime = { value: getWindTime() };
+    waterMat.userData.waveUniform = shader.uniforms.uTime;
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec2 vRiverLocal;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvRiverLocal = position.xz;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform float uTime;\nvarying vec2 vRiverLocal;')
+      .replace('#include <color_fragment>', `#include <color_fragment>
+float riverWave = sin(vRiverLocal.x * 1.45 + vRiverLocal.y * 2.1 - uTime * 1.35);
+float riverGlint = smoothstep(0.78, 1.0, riverWave) * 0.07;
+diffuseColor.rgb += vec3(0.66, 0.86, 0.83) * riverGlint;`);
+  };
+  stylizedMat.customProgramCacheKey = () => `${stylizedCacheKey()}:river-water-v1`;
+  waterMat.userData.waveUniform = null;
+  const water = new THREE.Mesh(geo, stylizedMat);
+  water.name = 'River_LowPoly';
+  water.renderOrder = 3;
+  water.frustumCulled = false; // 顶点每帧起伏，避免静态包围球误裁剪
+  water.onBeforeRender = () => {
+    if (waterMat.userData.waveUniform) waterMat.userData.waveUniform.value = getWindTime();
+  };
+  scene.add(water);
+  riverWater = {
+    mesh: water,
+    geometry: geo,
+    positionAttr: geo.attributes.position,
+    colorAttr: geo.attributes.color,
+    positions,
+    colors,
+    vertexMeta,
+    faces,
+    rowCount,
+    colCount,
+    riverLength: riverPlan.visualLength,
+    rowSpacing: riverPlan.visualRowSpacing
+  };
+  updateRiverWater(getWindTime());
+
+  // 河流是景观边界：沿岸布一圈静态圆碰撞，车辆不能涉水，也不影响地图其余二维碰撞结构。
+  for (let i = 0; i < samples.length; i += 2) {
+    registerStaticPedestal(samples[i].x, samples[i].z, RIVER_SPEC.collisionRadius, 'river');
+  }
+  return water;
+}
+
+// 河道水面每帧的真实几何动画：
+//  - 顶点高度使用沿河道弧长传播的行波，波峰真的从上游移动到下游；
+//  - 面颜色按面片真实高度计算 crest/trough，叠加流动亮斑与泡沫；
+//  - 当前约 2496 个顶点、832 个三角面，只在 CPU 上更新；不新增 draw call，不影响碰撞/地形。
+function updateRiverWater(time = 0) {
+  if (!riverWater) return;
+  const {
+    positionAttr, colorAttr, vertexMeta, faces, colCount, riverLength, rowSpacing
+  } = riverWater;
+  // Float32BufferAttribute 会复制一份 Float32Array；必须写回属性自己的 array，而不是建网格时的临时数组。
+  const posArray = positionAttr.array;
+  const colArray = colorAttr.array;
+  const cols = Math.max(1, colCount - 1);
+  const length = Math.max(1, riverLength);
+  const k1 = Math.PI * 2 * RIVER_WAVE.cycles1 / length;
+  const k2 = Math.PI * 2 * RIVER_WAVE.cycles2 / length;
+  const omega1 = k1 * RIVER_WAVE.speed1;
+  const omega2 = k2 * RIVER_WAVE.speed2;
+  const amplitudeSum = RIVER_WAVE.a1 + RIVER_WAVE.a2 + RIVER_WAVE.a3;
+  for (let v = 0; v < vertexMeta.length / 2; v++) {
+    const row = vertexMeta[v * 2];
+    const col = vertexMeta[v * 2 + 1];
+    const along = row * rowSpacing;
+    const lateral = col / cols * 2 - 1;
+    // 中央波幅按满幅传播，两岸按 bankEdgeFactor=0.55 衰减，避免波峰漫过岸顶。
+    const bankTaper = 1 - (1 - RIVER_WAVE.bankEdgeFactor) * lateral * lateral;
+    posArray[v * 3 + 1] = RIVER_SPEC.waterY + bankTaper * (
+      RIVER_WAVE.a1 * Math.sin(k1 * along - omega1 * time + lateral * 1.05) +
+      RIVER_WAVE.a2 * Math.sin(k2 * along - omega2 * time + lateral * 2.7) +
+      RIVER_WAVE.a3 * Math.cos(lateral * 4.2 - time * RIVER_WAVE.crossSpeed)
+    );
+  }
+  for (let f = 0; f < faces.length; f++) {
+    const face = faces[f];
+    const baseIndex = f * 9;
+    // 按面片真实平均高度算 foam crest：高波峰出现浅色泡沫，深波谷压暗。
+    const faceHeight = (
+      posArray[baseIndex + 1] + posArray[baseIndex + 4] + posArray[baseIndex + 7]
+    ) / 3;
+    const heightNorm = (faceHeight - RIVER_SPEC.waterY) / amplitudeSum;
+    const crest = smoothstep(0.12, 0.72, heightNorm);
+    const trough = 1 - smoothstep(-0.68, -0.12, heightNorm);
+    const along = face.row * rowSpacing;
+    const flow = 0.5 + 0.5 * Math.sin(along * 0.55 - time * 2.0 + face.s * 2.2);
+    const sparkle = Math.pow(0.5 + 0.5 * Math.sin(along * 1.15 + face.s * 3.4 - time * 2.8), 3);
+    const shade = (0.86 + 0.18 * flow + 0.10 * sparkle + 0.06 * crest) * (1 - trough * 0.16);
+    const foam = crest * 0.22;
+    for (let k = 0; k < 3; k++) {
+      const index = baseIndex + k * 3;
+      colArray[index] = Math.min(1, face.base.r * shade + foam * 0.72);
+      colArray[index + 1] = Math.min(1, face.base.g * shade + foam * 0.88);
+      colArray[index + 2] = Math.min(1, face.base.b * shade + foam * 0.82);
+    }
+  }
+  positionAttr.needsUpdate = true;
+  colorAttr.needsUpdate = true;
+  riverWater.geometry.computeVertexNormals();
+}
+
+// 便于验收/调参的只读河道统计（不参与渲染）。
+export function getRiverDebugInfo() {
+  if (!riverWater) return null;
+  const pos = riverWater.positionAttr.array;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (let i = 1; i < pos.length; i += 3) {
+    minY = Math.min(minY, pos[i]);
+    maxY = Math.max(maxY, pos[i]);
+  }
+  const amplitudeSum = RIVER_WAVE.a1 + RIVER_WAVE.a2 + RIVER_WAVE.a3;
+  return {
+    vertices: riverWater.positionAttr.count,
+    faces: riverWater.faces.length,
+    rows: riverWater.rowCount,
+    columns: riverWater.colCount,
+    rowSpacing: riverWater.rowSpacing,
+    riverLength: riverWater.riverLength,
+    waterY: RIVER_SPEC.waterY,
+    bankY: RIVER_SPEC.bankY,
+    bedY: RIVER_SPEC.bedY,
+    currentMinY: minY,
+    currentMaxY: maxY,
+    theoreticalPeak: RIVER_SPEC.waterY + amplitudeSum,
+    theoreticalTrough: RIVER_SPEC.waterY - amplitudeSum,
+    edgePeak: RIVER_SPEC.waterY + amplitudeSum * RIVER_WAVE.bankEdgeFactor,
+    bedHeights: RIVER_BED_GRAVEL.height.slice(),
+    bedHighestY: Math.max(...RIVER_BED_GRAVEL.height)
+  };
 }
 
 // 起跑线：START 地面丝印 + 黑白格，压在起点环岛最上层
@@ -648,14 +1696,27 @@ export function nearRoad(x, z, minDist) {
     const dz = z - rz;
     if (dx * dx + dz * dz < minDist * minDist) return true;
   }
+  if (typeof gravelRoadSamples !== 'undefined') {
+    for (const [rx, rz] of gravelRoadSamples) {
+      const dx = x - rx;
+      const dz = z - rz;
+      if (dx * dx + dz * dz < minDist * minDist) return true;
+    }
+  }
   return false;
+}
+
+// 真实路肩/路面范围判定：主路宽，单靠中心线 nearRoad 的阈值不足以避开整幅路面。
+export function onRoadSurface(x, z, margin = 0) {
+  const info = getRoadInfoAt(x, z);
+  return !!info && info.distance <= info.sample.halfWidth + info.sample.shoulder + margin;
 }
 
 // ------------------------------------------------------------
 // 道路净空：任何摆件（树 / 岩石 / 积木）都不得压在柏油路或停车框上。
 // 从起点沿公路一路开到各展板必须全程畅通，障碍只出现在路旁草地。
 // ------------------------------------------------------------
-export const ROAD_CLEARANCE = 6.5;   // 到公路中心线的安全半径（路半宽 1.72 + 车身与余量）
+export const ROAD_CLEARANCE = 6.5;   // 到道路中心线的安全半径（宽主路 3.2 半宽 + 路肩 + 车身余量）
 const PARKING_HALF_X = 5.2;          // 停车框 x±3.6 + 展板与车身余量
 const PARKING_HALF_Z = 4.6;
 export const ROUNDABOUT_RADIUS = 6.2;
@@ -690,12 +1751,34 @@ export function isInParkingZone(x, z, margin = 0) {
   return false;
 }
 
-// 草海 / 岩石 / 积木 / 碎石共用的净空总闸：公路 + 起点圆盘 + 展板 + 停车区 + 车库平台。
+export function isInRiverReserve(x, z, margin = 0) {
+  const reach = RIVER_SPEC.halfWidth + RIVER_SPEC.bankWidth + 0.6 + margin;
+  for (const sample of riverSamples) {
+    const dx = x - sample.x;
+    const dz = z - sample.z;
+    if (dx * dx + dz * dz < reach * reach) return true;
+  }
+  return false;
+}
+
+// 山脚车库预留地和出生点旁的展台预留地，先进入净空总闸，后期直接落建筑即可。
+export function isInReservedGaragePad(x, z, margin = 0) {
+  return Math.hypot(x - RESERVED_GARAGE.x, z - RESERVED_GARAGE.z) < RESERVED_GARAGE.radius + margin;
+}
+
+export function isInReservedExhibitPad(x, z, margin = 0) {
+  return Math.hypot(x - RESERVED_EXHIBIT.x, z - RESERVED_EXHIBIT.z) < RESERVED_EXHIBIT.radius + margin;
+}
+
+// 草海 / 岩石 / 积木 / 碎石共用的净空总闸：公路 + 起点圆盘 + 展板 + 停车区 + 车库平台 + 水岸 + 河道 + 预留地。
 export function isInExcludedArea(x, z, margin = 0) {
   return isInStartRoundabout(x, z, margin) ||
     isInParkingZone(x, z, margin) ||
     isInShowcaseBoard(x, z, margin) ||
-    isInGaragePad(x, z, margin);
+    isInGaragePad(x, z, margin) ||
+    (typeof isInRiverReserve === 'function' && isInRiverReserve(x, z, margin)) ||
+    (typeof isInReservedGaragePad === 'function' && isInReservedGaragePad(x, z, margin)) ||
+    (typeof isInReservedExhibitPad === 'function' && isInReservedExhibitPad(x, z, margin));
 }
 
 export function canPlaceProp(x, z, radius = 0, clearance = ROAD_CLEARANCE) {
@@ -731,6 +1814,7 @@ function buildStreetlights() {
   if (!roadCurve) return;
   const spots = [];
   const candidates = 18;
+  const lateral = MAIN_ROAD_HALF_WIDTH + MAIN_ROAD_SHOULDER + 1.15;
   for (let i = 0; i < candidates && spots.length < 10; i++) {
     const t = 0.10 + (i / (candidates - 1)) * 0.80;
     const p = roadCurve.getPointAt(t);
@@ -738,14 +1822,14 @@ function buildStreetlights() {
     const side = i % 2 === 0 ? 1 : -1;
     const nx = -tan.z;
     const nz = tan.x;
-    const x = p.x + nx * 3.6 * side;
-    const z = p.z + nz * 3.6 * side;
+    const x = p.x + nx * lateral * side;
+    const z = p.z + nz * lateral * side;
     // 避开车道、停车区、车库、展板、START/终点圆盘与起点石雕
-    if (nearRoad(x, z, 2.8)) continue;
+    if (onRoadSurface(x, z, 0.45)) continue;
     if (isInExcludedArea(x, z, 1.4)) continue;
     if (Math.hypot(x - 18, z + 8) < 8) continue;
     if (spots.some((s) => Math.hypot(s.x - x, s.z - z) < 9)) continue;
-    spots.push({ x, z, nx, nz, side });
+    spots.push({ x, z, nx, nz, side, y: getTerrainHeightAt(x, z) });
     lampPosts.push({ x, z, radius: 0.24, kind: 'streetlight' });
   }
   if (!spots.length) return;
@@ -769,30 +1853,31 @@ function buildStreetlights() {
     const yaw = Math.atan2(armX, armZ);
     const hx = s.x + armX;
     const hz = s.z + armZ;
-    const hy = 3.96;
+    const baseY = s.y;
+    const hy = baseY + 3.96;
     streetlightHeads.push({ x: hx, y: hy, z: hz });
 
-    // 深炭灰方柱
-    dummy.position.set(s.x, 2.2, s.z);
+    // 深炭灰方柱，柱脚落在实际地形高程
+    dummy.position.set(s.x, baseY + 2.2, s.z);
     dummy.rotation.set(0, 0, 0);
     dummy.scale.set(1, 1, 1);
     dummy.updateMatrix();
     poles.setMatrixAt(i, dummy.matrix);
 
     // 斜挑灯臂：local +Z 指向路面内侧，末端微微上扬
-    dummy.position.set(s.x + armX * 0.5, 4.16, s.z + armZ * 0.5);
-    dummy.lookAt(hx, 4.34, hz);
+    dummy.position.set(s.x + armX * 0.5, baseY + 4.16, s.z + armZ * 0.5);
+    dummy.lookAt(hx, baseY + 4.34, hz);
     dummy.scale.set(0.14, 0.14, armLen + 0.12);
     dummy.updateMatrix();
     shells.setMatrixAt(i * 4, dummy.matrix);
 
     // 灯箱深色边框：上盖 / 下托 / 背板，共用同一个 BoxGeometry
     dummy.rotation.set(0, yaw, 0);
-    dummy.position.set(hx, 4.24, hz);
+    dummy.position.set(hx, baseY + 4.24, hz);
     dummy.scale.set(0.86, 0.10, 0.52);
     dummy.updateMatrix();
     shells.setMatrixAt(i * 4 + 1, dummy.matrix);
-    dummy.position.set(hx, 3.66, hz);
+    dummy.position.set(hx, baseY + 3.66, hz);
     dummy.scale.set(0.86, 0.10, 0.52);
     dummy.updateMatrix();
     shells.setMatrixAt(i * 4 + 2, dummy.matrix);
@@ -827,6 +1912,10 @@ export function setStreetlightMood(mood) {
   lampGlow.lensMat.emissiveIntensity = night ? 2.2 : sunset ? 0.5 : 0;
 }
 
+function readEnvironmentKit() {
+  return typeof getEnvironmentKit === 'function' ? getEnvironmentKit() : null;
+}
+
 function buildGroundDetails() {
   function tuftGeometry() {
     const pos = [];
@@ -844,19 +1933,37 @@ function buildGroundDetails() {
     g.computeVertexNormals();
     return g;
   }
-  // P2-1 修复：草海 5000 株，仍是 1 个 InstancedMesh / 1 个 draw call。
-  // 材质走 stylizeMaterial(..., { wind: true })：P0 同一套 shader 追加行进草浪，
-  // 硬边明暗、冷紫阴影与贴地假 GI 全部跟随摆动后的世界坐标，不退回普通 PBR。
+  // P2-1 修复：草海 5000 株。优先使用 Forest Pond 拆出的 3 种顶点色草模型（3 个
+  // InstancedMesh），加载不到时回退到原程序化三叶片（1 个 InstancedMesh / 1 draw call）。
+  // 两种路径都走 stylizeMaterial(..., { wind: true }) 的共享风摆 shader。
   // CPU 每帧完全不碰这 5000 个矩阵——相位由 GPU 读 instanceMatrix[3].xz 算出来。
   const GRASS_COUNT = 5000;
   const dummy = new THREE.Object3D();
-  const tuftMat = stylizeMaterial(
-    new THREE.MeshStandardMaterial({
-      color: 0x6f8f4d, roughness: 1, side: THREE.DoubleSide, flatShading: true
-    }),
-    { wind: true }
-  );
-  const tufts = new THREE.InstancedMesh(tuftGeometry(), tuftMat, GRASS_COUNT);
+  const kit = readEnvironmentKit();
+  const kitGrass = kit && kit.grass && kit.grass.length ? kit.grass : null;
+  let tufts = null;
+  let kitGrassMeshes = null;
+  let kitGrassCounts = null;
+  if (!kitGrass) {
+    const tuftMat = stylizeMaterial(
+      new THREE.MeshStandardMaterial({
+        color: 0x6f8f4d, roughness: 1, side: THREE.DoubleSide, flatShading: true
+      }),
+      { wind: true }
+    );
+    tufts = new THREE.InstancedMesh(tuftGeometry(), tuftMat, GRASS_COUNT);
+    tufts.name = 'GrassFallback';
+  } else {
+    const kitGrassMat = stylizeMaterial(createKitMaterial({ wind: true, roughness: 1 }), { wind: true });
+    kitGrassMeshes = kitGrass.map((src) => {
+      const mesh = new THREE.InstancedMesh(src.geometry, kitGrassMat, GRASS_COUNT);
+      mesh.name = `GrassKit_${src.name}`;
+      mesh.frustumCulled = false;
+      scene.add(mesh);
+      return mesh;
+    });
+    kitGrassCounts = kitGrassMeshes.map(() => 0);
+  }
   const tint = new THREE.Color();
 
   // 先撒簇心，再在簇心周围高斯式抖动：比纯均匀随机更像自然成片的草丛。
@@ -866,35 +1973,57 @@ function buildGroundDetails() {
     const cx = (Math.random() - 0.5) * 168;
     const cz = (Math.random() - 0.5) * 168;
     if (nearRoad(cx, cz, 3.4)) continue;
+    if (onRoadSurface(cx, cz, 1.6)) continue;
     if (isInExcludedArea(cx, cz, 1.4)) continue;
-    clusters.push([cx, cz]);
+    const distance = Math.hypot(cx, cz);
+    const spread = 2.4 + Math.random() * 2.2;
+    const baseScale = (0.78 + Math.random() * 0.5) * (distance > 55 ? 0.9 : 1);
+    const hueShift = (Math.random() - 0.5) * 0.025;
+    clusters.push([cx, cz, spread, baseScale, hueShift]);
   }
-  if (clusters.length === 0) clusters.push([50, 50]); // 极端情况下的兜底空地
+  if (clusters.length === 0) clusters.push([50, 50, 3.5, 1, 0]);
   let placed = 0;
   let guard = 0;
   while (placed < GRASS_COUNT && guard++ < GRASS_COUNT * 40) {
-    const [cx, cz] = clusters[placed % clusters.length];
+    const [cx, cz, spread, baseScale, hueShift] = clusters[placed % clusters.length];
     const a = Math.random() * Math.PI * 2;
-    const r = Math.sqrt(Math.random()) * (2.4 + Math.random() * 2.2);
+    const r = Math.sqrt(Math.random()) * spread;
     const x = cx + Math.cos(a) * r;
     const z = cz + Math.sin(a) * r;
     if (Math.abs(x) > 86 || Math.abs(z) > 86) continue;
     // 整条柏油路、起点/终点圆盘、展板、停车区、车库平台一律不长草。
     if (nearRoad(x, z, 2.7)) continue;
+    if (onRoadSurface(x, z, 0.35)) continue;
     if (isInExcludedArea(x, z, 0.9)) continue;
-    dummy.position.set(x, 0, z);
+    dummy.position.set(x, getTerrainHeightAt(x, z), z);
     dummy.rotation.set(0, Math.random() * Math.PI * 2, 0);
-    const s = 0.8 + Math.random() * 0.7;
+    const s = (0.75 + Math.random() * 0.65) * baseScale;
     dummy.scale.set(s, s, s);
     dummy.updateMatrix();
-    tufts.setMatrixAt(placed, dummy.matrix);
-    tufts.setColorAt(placed, tint.setHSL(0.24 + Math.random() * 0.035, 0.3, 0.28 + Math.random() * 0.1));
+    if (kitGrassMeshes) {
+      const variant = placed % kitGrassMeshes.length;
+      kitGrassMeshes[variant].setMatrixAt(kitGrassCounts[variant]++, dummy.matrix);
+    } else {
+      tufts.setMatrixAt(placed, dummy.matrix);
+      tufts.setColorAt(placed, tint.setHSL(
+        0.24 + hueShift + Math.random() * 0.025,
+        0.27 + Math.random() * 0.08,
+        0.28 + Math.random() * 0.1
+      ));
+    }
     placed++;
   }
-  tufts.count = placed;
-  tufts.instanceMatrix.needsUpdate = true;
-  if (tufts.instanceColor) tufts.instanceColor.needsUpdate = true;
-  scene.add(tufts);
+  if (kitGrassMeshes) {
+    kitGrassMeshes.forEach((mesh, index) => {
+      mesh.count = kitGrassCounts[index];
+      mesh.instanceMatrix.needsUpdate = true;
+    });
+  } else {
+    tufts.count = placed;
+    tufts.instanceMatrix.needsUpdate = true;
+    if (tufts.instanceColor) tufts.instanceColor.needsUpdate = true;
+    scene.add(tufts);
+  }
 
   const pebbles = new THREE.InstancedMesh(
     new THREE.IcosahedronGeometry(0.09, 0),
@@ -906,8 +2035,9 @@ function buildGroundDetails() {
     const x = (Math.random() - 0.5) * 172;
     const z = (Math.random() - 0.5) * 172;
     if (nearRoad(x, z, 2.4)) continue;
+    if (onRoadSurface(x, z, 0.2)) continue;
     if (isInExcludedArea(x, z, 0.5)) continue;
-    dummy.position.set(x, 0.05, z);
+    dummy.position.set(x, getTerrainHeightAt(x, z) + 0.05, z);
     dummy.rotation.set(Math.random() * 0.4, Math.random() * Math.PI, Math.random() * 0.4);
     const s = 0.7 + Math.random() * 1.2;
     dummy.scale.set(s, 0.55 * s, s);
@@ -1004,7 +2134,7 @@ function updateWindLines() {
 // ------------------------------------------------------------
 // 松树：粗壮树干 + 三层错落圆锥树冠，树根绝对不动
 // ------------------------------------------------------------
-export function createTree(x, z, scale = 1, tint = 0x5fae72) {
+export function createTree(x, z, scale = 1, tint = 0x5fae72, groundY = 0) {
   const g = new THREE.Group();
   const trunk = new THREE.Mesh(
     new THREE.CylinderGeometry(0.2, 0.28, 1.45, 7),
@@ -1027,19 +2157,21 @@ export function createTree(x, z, scale = 1, tint = 0x5fae72) {
     [1.12, 1.9, 0.72, tint], [0.9, 1.7, 1.62, tint2], [0.65, 1.5, 2.48, tint3]
   ]) {
     const crown = new THREE.Mesh(new THREE.ConeGeometry(radius, height, 7), layerMat(color));
-    crown.position.y = y;
+    crown.position.set((Math.random() - 0.5) * 0.14, y, (Math.random() - 0.5) * 0.14);
+    crown.rotation.y = Math.random() * Math.PI * 0.25;
+    crown.scale.set(0.92 + Math.random() * 0.16, 0.94 + Math.random() * 0.12, 0.92 + Math.random() * 0.16);
     crown.castShadow = true;
     crown.receiveShadow = true;
     crownPivot.add(crown);
   }
   g.add(trunk, crownPivot);
-  g.position.set(x, 0, z);
+  g.position.set(x, groundY, z);
   g.scale.setScalar(scale);
   scene.add(g);
 
   trees.push({
-    x, z, radius: 0.28 * scale + 0.1, pivot: crownPivot,
-    swayX: 0, swayZ: 0, swayVelX: 0, swayVelZ: 0
+    x, z, radius: 0.28 * scale + 0.1, pivot: crownPivot, scale,
+    groundY, swayX: 0, swayZ: 0, swayVelX: 0, swayVelZ: 0
   });
 }
 
@@ -1057,21 +2189,48 @@ export function updateTrees(dt) {
     // P1-2：若该树已转入渲染合批池，同步 3 层树冠实例矩阵（碰撞结构不变）。
     // mock 测试环境里 t 没有 _crownSlots 字段，自动跳过，完全兼容 collision.test。
     if (t._crownSlots) syncTreeCrownInstances(t);
+    // 新版：Forest Pond 拆出的整棵松树实例，绕树根按 sway 轻微摆动。
+    if (t._kitTree && typeof syncKitTreeInstance === 'function') syncKitTreeInstance(t);
   }
   // 风线与草浪同属一个风场，挂在已存在的每帧更新入口上，不增加主循环调用点。
   // typeof 守卫保证 collision.test 提取本函数时即使没有 windLines 也不会报错。
   if (typeof windLines !== 'undefined' && windLines) updateWindLines();
+  // 河道水面每帧推动真实顶点与面颜色；同样用 typeof 守卫兼容抽取函数测试。
+  if (typeof riverWater !== 'undefined' && riverWater && typeof updateRiverWater === 'function') {
+    updateRiverWater(getWindTime());
+  }
 }
 
 // P1-2：把 createTree 建立的 24 组树（每组树干 1 + 树冠 3 = 4 Mesh）
 // 转成 4 个 InstancedMesh（1 树干池 + 3 树冠层池）。trees[] 的 x/z/radius/pivot
 // 与 sway 摇晃逻辑全部保留；只替换渲染表现，不动碰撞接口。
 let treeBatch = null;
+let kitTreeBatch = null;
+
+function syncKitTreeInstance(t) {
+  const batch = kitTreeBatch;
+  const slot = t._kitTree;
+  if (!batch || !slot) return;
+  const mesh = batch.meshes[slot.variant];
+  if (!mesh) return;
+  batch.euler.set(t.pivot.rotation.x, slot.yaw, t.pivot.rotation.z, 'YXZ');
+  batch.quat.setFromEuler(batch.euler);
+  batch.dummy.position.set(t.x, t.groundY || 0, t.z);
+  batch.dummy.quaternion.copy(batch.quat);
+  batch.dummy.scale.setScalar(slot.scale);
+  batch.dummy.updateMatrix();
+  mesh.setMatrixAt(slot.index, batch.dummy.matrix);
+  mesh.instanceMatrix.needsUpdate = true;
+}
+
+function syncAllKitTrees() {
+  for (const t of trees) if (t._kitTree) syncKitTreeInstance(t);
+}
 function syncTreeCrownInstances(t) {
   if (!treeBatch) return;
   const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(t.pivot.rotation.x, 0, t.pivot.rotation.z));
   for (const slot of t._crownSlots) {
-    treeBatch.dummy.position.set(t.x, 1.35 * slot.scale, t.z);
+    treeBatch.dummy.position.set(t.x, (t.groundY || 0) + 1.35 * slot.scale, t.z);
     treeBatch.dummy.quaternion.copy(q);
     treeBatch.dummy.scale.setScalar(slot.scale);
     treeBatch.dummy.updateMatrix();
@@ -1083,11 +2242,41 @@ function syncTreeCrownInstances(t) {
 }
 
 export function batchTreesForRender() {
-  if (treeBatch || trees.length === 0) return;
+  if (treeBatch || kitTreeBatch || trees.length === 0) return;
+  const realTrees = trees.filter((t) => t.pivot && t.pivot.isObject3D);
+  const kit = readEnvironmentKit();
+  if (kit && kit.pines && kit.pines.length) {
+    // Forest Pond 松树：每树种 1 个 InstancedMesh（整棵树含树干与 5 层树冠），
+    // 碰撞、树位、scale 与 sway 全部沿用原 trees[] 数据，只替换渲染表现。
+    const meshes = kit.pines.map((src) => {
+      const mesh = new THREE.InstancedMesh(src.geometry, createKitMaterial({ roughness: 0.94 }), realTrees.length);
+      mesh.name = `PineKit_${src.name}`;
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      mesh.frustumCulled = false;
+      scene.add(mesh);
+      return mesh;
+    });
+    kitTreeBatch = { meshes, dummy: new THREE.Object3D(), quat: new THREE.Quaternion(), euler: new THREE.Euler() };
+    const counts = meshes.map(() => 0);
+    realTrees.forEach((t, ti) => {
+      const group = t.pivot.parent;
+      const variant = ti % meshes.length;
+      t._kitTree = {
+        variant,
+        index: counts[variant]++,
+        scale: group ? group.scale.x : 1,
+        yaw: (ti * 2.399963229728653) % (Math.PI * 2)
+      };
+      if (group) group.visible = false;
+    });
+    meshes.forEach((mesh, index) => { mesh.count = counts[index]; });
+    syncAllKitTrees();
+    return;
+  }
   const LAYERS = [
     [1.12, 1.9, 0.72], [0.9, 1.7, 1.62], [0.65, 1.5, 2.48]
   ];
-  const realTrees = trees.filter((t) => t.pivot && t.pivot.isObject3D);
   const meshes = LAYERS.map(([r, h]) => new THREE.InstancedMesh(
     new THREE.ConeGeometry(r, h, 7),
     new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.94, flatShading: true }),
@@ -1114,7 +2303,7 @@ export function batchTreesForRender() {
     const group = pivot.parent;   // createTree 的根 Group
     const scale = group ? group.scale.x : 1;
     // 树干：位置/朝向不随摇晃变化（树根绝对不动）
-    tDummy.position.set(t.x, 0.72 * scale, t.z);
+    tDummy.position.set(t.x, (t.groundY || 0) + 0.72 * scale, t.z);
     tDummy.rotation.set(0, 0, 0);
     tDummy.scale.setScalar(scale);
     tDummy.updateMatrix();
@@ -1147,21 +2336,49 @@ function syncAllTreeCrowns() {
 // ------------------------------------------------------------
 // 岩石堆 / 玩具积木
 // ------------------------------------------------------------
-// P1-2：岩石实例池，所有岩石堆共享 1 个 InstancedMesh + 单位二十面体几何，
-// 每实例用 setMatrixAt 承载尺寸/旋转、setColorAt 承载两种石色。
+// P1-2：岩石实例池。优先使用 Forest Pond 拆出的 4 种顶点色岩石（4 个 InstancedMesh），
+// 缺失时回退到单位二十面体（1 个 InstancedMesh）。每实例用 setMatrixAt 承载尺寸/旋转。
 let rockPool = null;
 function getRockPool() {
   if (rockPool) return rockPool;
   const CAP = 96;
-  const mesh = new THREE.InstancedMesh(
-    new THREE.IcosahedronGeometry(1, 0),
-    new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.97, flatShading: true }),
-    CAP
-  );
-  mesh.castShadow = true;
-  mesh.receiveShadow = true;
-  scene.add(mesh);
-  rockPool = { mesh, dummy: new THREE.Object3D(), color: new THREE.Color(), count: 0, cap: CAP };
+  const kit = readEnvironmentKit();
+  const kitRocks = kit && kit.rocks ? kit.rocks : [];
+  const meshes = [];
+  let kitMode = false;
+  if (kitRocks.length) {
+    kitMode = true;
+    const mat = createKitMaterial({ roughness: 0.97 });
+    for (const src of kitRocks) {
+      const mesh = new THREE.InstancedMesh(src.geometry, mat, CAP);
+      mesh.name = `RockKit_${src.name}`;
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      mesh.frustumCulled = false;
+      scene.add(mesh);
+      meshes.push(mesh);
+    }
+  } else {
+    const mesh = new THREE.InstancedMesh(
+      new THREE.IcosahedronGeometry(1, 0),
+      new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.97, flatShading: true }),
+      CAP
+    );
+    mesh.name = 'RockPoolFallback';
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    scene.add(mesh);
+    meshes.push(mesh);
+  }
+  rockPool = {
+    meshes,
+    counts: meshes.map(() => 0),
+    dummy: new THREE.Object3D(),
+    color: new THREE.Color(),
+    cap: CAP,
+    kitMode,
+    cursor: 0
+  };
   return rockPool;
 }
 
@@ -1172,18 +2389,31 @@ export function addRockPile(cx, cz, pieces) {
   for (const [dx, dz, size, solid] of pieces) {
     const x = cx + dx;
     const z = cz + dz;
-    if (pool.count >= pool.cap) break;
-    pool.dummy.position.set(x, size * 0.52, z);
-    pool.dummy.rotation.set(Math.random() * 0.5, Math.random() * Math.PI, Math.random() * 0.4);
-    pool.dummy.scale.set(size * 1.15, size * 0.82, size);
+    const variant = pool.cursor++ % pool.meshes.length;
+    const slot = pool.counts[variant];
+    if (slot >= pool.cap) continue;
+    const mesh = pool.meshes[variant];
+    const groundY = getTerrainHeightAt(x, z);
+    if (pool.kitMode) {
+      // Kit 资产：底点归零、最大边归一化为 1.0；沿用岩堆原尺寸档位与脚下阴影半径。
+      pool.dummy.position.set(x, groundY, z);
+      pool.dummy.rotation.set(0, Math.random() * Math.PI * 2, 0);
+      pool.dummy.scale.set(size * 1.05, size * 0.95, size * 1.05);
+    } else {
+      pool.dummy.position.set(x, groundY + size * 0.52, z);
+      pool.dummy.rotation.set(Math.random() * 0.5, Math.random() * Math.PI, Math.random() * 0.4);
+      pool.dummy.scale.set(size * 1.15, size * 0.82, size);
+    }
     pool.dummy.updateMatrix();
-    pool.mesh.setMatrixAt(pool.count, pool.dummy.matrix);
-    pool.mesh.setColorAt(pool.count, pool.color.setHex(Math.random() > 0.5 ? 0xb9bec0 : 0x9fa8ab));
-    pool.count++;
-    pool.mesh.count = pool.count;
-    pool.mesh.instanceMatrix.needsUpdate = true;
-    if (pool.mesh.instanceColor) pool.mesh.instanceColor.needsUpdate = true;
-    makeStaticContactShadow(x, z, size * 1.25, 0.3);
+    mesh.setMatrixAt(slot, pool.dummy.matrix);
+    if (!pool.kitMode) {
+      mesh.setColorAt(slot, pool.color.setHex(Math.random() > 0.5 ? 0xb9bec0 : 0x9fa8ab));
+      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    }
+    pool.counts[variant] = slot + 1;
+    mesh.count = pool.counts[variant];
+    mesh.instanceMatrix.needsUpdate = true;
+    makeStaticContactShadow(x, z, size * 1.25, 0.3, groundY);
     if (solid) registerStaticPedestal(x, z, size * 0.92, 'rock');
   }
 }
@@ -1274,16 +2504,33 @@ function buildProps() {
     [70, -12, 1.4, 0x7cc784], [66, -52, 1.25, 0x5aa86f], [40, -72, 1.35, 0x6fbe7b],
     [4, -76, 1.1, 0x82c98d]
   ];
-  for (const [x, z, s, c] of treeSpots) {
-    if (!canPlaceProp(x, z, 1.2)) continue;   // 树干不得挡路或停车框
-    createTree(x, z, s, c);
-    makeStaticContactShadow(x, z, 1.5 * s, 0.34);
+  for (const [x0, z0, s, c] of treeSpots) {
+    let x = x0;
+    let z = z0;
+    if (!canPlaceProp(x, z, 1.2)) {
+      // 新道路/河道/预留地占用了原点位时，沿确定性环形搜索最近草地，树位总数保持不变。
+      const spot = findClearSpot(x, z, 1.2);
+      if (!spot) continue;
+      x = spot.x;
+      z = spot.z;
+    }
+    const groundY = getTerrainHeightAt(x, z);
+    createTree(x, z, s, c, groundY);
+    makeStaticContactShadow(x, z, 1.5 * s, 0.34, groundY);
   }
 
-  for (const [x, z] of [
+  for (const [x0, z0] of [
     [44, 44], [-44, -50], [52, -30], [-50, 62], [8, 58],
     [-70, -40], [58, 12], [-58, 8], [30, -58], [-20, -62]
   ]) {
+    let x = x0;
+    let z = z0;
+    if (!canPlaceProp(x, z, 2.6)) {
+      const spot = findClearSpot(x, z, 2.6);
+      if (!spot) continue;
+      x = spot.x;
+      z = spot.z;
+    }
     addRockPile(x, z, [[0, 0, 2.2, true], [2.0, 1.2, 1.25, false], [-1.7, 1.5, 0.95, false]]);
   }
 
@@ -1322,15 +2569,69 @@ function buildProps() {
   });
 }
 
+// Forest Pond 拆出的枯枝铺地：只做装饰，不注册碰撞、不挡车，
+// 复用 canPlaceProp 统一净空，未加载到资产包时整体跳过。
+function buildDeadwood() {
+  const kit = readEnvironmentKit();
+  const branches = kit && kit.branches ? kit.branches : null;
+  if (!branches || !branches.length) return;
+  const COUNT = 48;
+  const CAP = 24;
+  const mat = createKitMaterial({ roughness: 1 });
+  mat.side = THREE.DoubleSide;
+  const meshes = branches.map((src) => {
+    const mesh = new THREE.InstancedMesh(src.geometry, mat, CAP);
+    mesh.name = `BranchKit_${src.name}`;
+    mesh.castShadow = false;
+    mesh.receiveShadow = true;
+    mesh.frustumCulled = false;
+    scene.add(mesh);
+    return mesh;
+  });
+  const counts = meshes.map(() => 0);
+  const dummy = new THREE.Object3D();
+  let placed = 0;
+  let guard = 0;
+  while (placed < COUNT && guard++ < COUNT * 40) {
+    const x = (Math.random() - 0.5) * 164;
+    const z = (Math.random() - 0.5) * 164;
+    if (nearRoad(x, z, 3.2)) continue;
+    if (onRoadSurface(x, z, 0.4)) continue;
+    if (isInExcludedArea(x, z, 0.8)) continue;
+    if (Math.hypot(x, z) < 16) continue;
+    const variant = placed % meshes.length;
+    const slot = counts[variant]++;
+    const scale = 1.05 + Math.random() * 1.15;
+    dummy.position.set(x, getTerrainHeightAt(x, z) + 0.028, z);
+    dummy.rotation.set(0, Math.random() * Math.PI * 2, 0);
+    dummy.scale.setScalar(scale);
+    dummy.updateMatrix();
+    meshes[variant].setMatrixAt(slot, dummy.matrix);
+    placed++;
+  }
+  meshes.forEach((mesh, index) => {
+    mesh.count = counts[index];
+    mesh.instanceMatrix.needsUpdate = true;
+  });
+}
+
 export function buildEnvironment(ctx) {
   setupEnvContext(ctx);
   skyDome = makeSkyDome(scene, HORIZON);
+  prepareRoadNetwork();
+  prepareRiver();
+  prepareTerrainField();
   buildTerrain(ctx.renderer);
   buildTimelineRoad(ctx.renderer);
+  buildRiverBed();
+  buildRiverEndBanks();
+  buildRiver(ctx.renderer);
   buildStartMarking(ctx.renderer);
   buildGroundDetails();
   buildWindLines();
   buildProps();
+  buildDeadwood();
   buildStreetlights();
   batchTreesForRender();
+  bakeStaticVertexAO();
 }

@@ -110,7 +110,7 @@ export function createAudio() {
       setupSkid();
       unlocked = true;
       updateToggle();
-    } catch (err) {
+    } catch {
       ctx = null;
       unlocked = false;
     }

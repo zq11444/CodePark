@@ -316,7 +316,7 @@ export function buildSiteTitleSculpture(ctx) {
   setTimeout(() => finish(null), 2500);
   try {
     new FontLoader().load(FONT_URL, (font) => finish(font), undefined, () => finish(null));
-  } catch (e) {
+  } catch {
     finish(null);
   }
 }

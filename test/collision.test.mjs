@@ -29,7 +29,7 @@ function extractBlock(src, startIdx) {
 }
 
 function extractFunction(name) {
-  for (const [key, src] of Object.entries(files)) {
+  for (const src of Object.values(files)) {
     const m = new RegExp(`\\bfunction\\s+${name}\\s*\\(`).exec(src);
     if (!m) continue;
     const b = src.indexOf('{', m.index);
@@ -70,7 +70,8 @@ class V3 {
 }
 class Obj3D {
   constructor(){ this.children=[]; this.position=new V3(); this.rotation={x:0,y:0,z:0};
-    this.scale={ setScalar(){} }; this.userData={}; }
+    this.scale=new V3(1,1,1); this.scale.setScalar=function(s){ this.x=s; this.y=s; this.z=s; return this; };
+    this.userData={}; }
   add(...c){ this.children.push(...c); }
   updateMatrixWorld(){}
 }

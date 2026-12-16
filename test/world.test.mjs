@@ -2,6 +2,7 @@
 import * as THREE from '../vendor/three.module.js';
 import { TIMELINE_NODES, SITE_TITLE } from '../projects.js';
 import { VEHICLES, getVehicleSpec, buildVehicle, collisionFromSpec } from '../vehicles.js';
+import { baseTerrainHeight, createTerrainField } from '../terrain.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -83,6 +84,11 @@ for (const ch of 'CODEPARK') {
 
 // ---------- 3. 公路控制点与平滑采样 ----------
 const envSrc = read('env.js');
+const pondSrc = read('pond.js');
+(0, eval)('const THREE = globalThis.__THREE;\n' +
+  'const stylizeMaterial = (material) => material; const getWindTime = () => 0;\n' +
+  pondSrc.replace(/^import .*$/gm, '').replace(/^export /gm, '') +
+  '\nglobalThis.__pondWorldApi = { isPondEnabled, isInPondReserve };');
 const i = envSrc.indexOf('const ctrl = [');
 const j = envSrc.indexOf('].map((p)', i);
 if (i < 0 || j < 0) throw new Error('missing road control points in env.js');
@@ -114,7 +120,6 @@ for (const node of TIMELINE_NODES) {
 // 等弧长采样：相邻采样点间距应基本一致，不能有的地方密有的地方疏
 const gaps = [];
 for (let k = 1; k < samples.length; k++) gaps.push(samples[k].distanceTo(samples[k - 1]));
-const avgGap = gaps.reduce((s, v) => s + v, 0) / gaps.length;
 const maxGapRatio = Math.max(...gaps) / Math.min(...gaps);
 check('getSpacedPoints sampling is arc-length uniform', maxGapRatio < 1.25);
 
@@ -138,12 +143,30 @@ check('road starts at START roundabout', Math.hypot(p0.x, p0.z) < 0.01);
 check('road ends at far roundabout',
   Math.hypot(p1.x - (c.roadX - 7.5), p1.z - (c.roadZ + 8)) < 0.01);
 
-// 中心虚线从索引 14 才开始，必须远离 START 文字（环岛半径 6.2）
-const dashStart = /for \(let i = (\d+); i < \d+; i \+= 7\)/.exec(envSrc);
-const dashIdx = dashStart ? Number(dashStart[1]) : 0;
-let arcToDash = 0;
-for (let k = 1; k <= dashIdx; k++) arcToDash += samples[k].distanceTo(samples[k - 1]);
-check('center dashes stay outside START roundabout', dashIdx >= 10 && arcToDash > 6.2);
+// 新地形：真实高度场必须非平原，平台压平、道路切坡和同一坐标重复采样一致。
+const terrainProbe = createTerrainField({
+  pads: [{ x: 0, z: 0, radius: 8, y: 0, blend: 3 }],
+  roads: [{
+    name: 'probe', kind: 'main', halfWidth: 3.2, shoulder: 0.7, blend: 2,
+    samples: [{ x: -40, z: 15, y: 0.5 }, { x: 0, z: 15, y: 0.5 }, { x: 40, z: 15, y: 0.5 }]
+  }]
+});
+const riverProbe = createTerrainField({
+  river: { samples: [{ x: 0, z: 0 }], halfWidth: 3, bankWidth: 2, blend: 4, bedY: -0.32, bankY: 0.12 }
+});
+let probeMin = Infinity, probeMax = -Infinity;
+for (let pz = -80; pz <= 80; pz += 5) {
+  for (let px = -80; px <= 80; px += 5) {
+    const h = terrainProbe.heightAt(px, pz);
+    probeMin = Math.min(probeMin, h);
+    probeMax = Math.max(probeMax, h);
+  }
+}
+check('terrain heightfield is deterministic, non-flat, and flattens pads, roads and river beds',
+  probeMax - probeMin > 1.5 && baseTerrainHeight(52, 38) > 0 &&
+  Math.abs(terrainProbe.heightAt(0, 0)) < 1e-6 && Math.abs(terrainProbe.heightAt(0, 15) - 0.5) < 1e-6 &&
+  Math.abs(terrainProbe.heightAt(0, 15) - terrainProbe.heightAt(0, 15)) < 1e-9 &&
+  riverProbe.heightAt(0, 0) < -0.25);
 
 // ---------- 4. 展板屏幕朝向与材质（静态源码校验） ----------
 const showSrc = read('showcase.js');
@@ -327,10 +350,19 @@ if (grassFn) {
   check('grass texture has no repeat scaling / tile wrapping',
     !/repeat\.set\(/.test(body) && !/RepeatWrapping/.test(body));
 }
-check('ground and backdrop share one non-tiled matte grass texture',
+check('ground and backdrop share one non-tiled matte grass texture and baked vertex AO',
   /const grassTex = makeGrassTexture\(renderer\)/.test(envSrc) &&
   /map: grassTex, roughness: 1/.test(envSrc) &&
-  !/makeGrassTexture\(renderer,\s*\d+\)/.test(envSrc));
+  !/makeGrassTexture\(renderer,\s*\d+\)/.test(envSrc) &&
+  /export function bakeStaticVertexAO/.test(envSrc) &&
+  /terrainBaseColors = new Float32Array\(colors\)/.test(envSrc) &&
+  /colorArray\.array\[ci\] = Math\.min\(1, base\[ci\] \* ao\)/.test(envSrc) &&
+  /getStaticAOBakeInfo/.test(envSrc) && /bakeStaticVertexAO\(\);/.test(envSrc) &&
+  /const ringShade = tierShade \* 0\.80;/.test(envSrc) &&
+  /vertexColors: true, roughness: 1, metalness: 0, flatShading: true/.test(envSrc) &&
+  /backdrop\.name = 'Backdrop_GrassUnderlay'/.test(envSrc) &&
+  /backdrop\.material\.depthWrite = false/.test(envSrc) &&
+  /backdrop\.renderOrder = -9/.test(envSrc));
 const grassTex = (0, eval)(
   'const THREE = globalThis.__THREE;\n' +
   (/\bexport function makeGrassTexture[\s\S]*?\n\}/.exec(envSrc) || [''])[0].replace('export ', '') +
@@ -339,6 +371,69 @@ const grassTex = (0, eval)(
 check('grass texture uses 1:1 UV with no tiling',
   grassTex && grassTex.repeat.x === 1 && grassTex.repeat.y === 1 &&
   grassTex.wrapS === THREE.ClampToEdgeWrapping);
+check('main road + gravel road are real vertex-colored meshes with two widths and geometric markings',
+  !/makeAsphaltTexture/.test(envSrc) &&
+  /function buildRoadRibbon/.test(envSrc) &&
+  /const MAIN_ROAD_HALF_WIDTH = 3\.2;/.test(envSrc) &&
+  /const GRAVEL_ROAD_HALF_WIDTH = 1\.72;/.test(envSrc) &&
+  /vertexColors: true, roughness: 0\.97/.test(envSrc) &&
+  /buildRoadRibbon\(mainRoadPlan\.samples/.test(envSrc) &&
+  /buildRoadRibbon\(gravelRoadPlan\.samples/.test(envSrc) &&
+  /GravelRoad_Ribbon/.test(envSrc) && /MainRoad_Ribbon/.test(envSrc) &&
+  /const RESERVED_GARAGE = Object\.freeze/.test(envSrc) && /const RESERVED_EXHIBIT = Object\.freeze/.test(envSrc) &&
+  /function buildMainRoadMarkings/.test(envSrc) && /MainRoad_Markings/.test(envSrc) &&
+  /function appendMarkingStrip/.test(envSrc) && /function markingCrown/.test(envSrc) &&
+  /0xe9d5a0/.test(envSrc) && /0xe7e1d3/.test(envSrc) &&
+  /function buildGravelPebbles/.test(envSrc) && /Gravel_Pebbles/.test(envSrc) &&
+  /grain: 0\.28/.test(envSrc));
+const riverBedHeightsMatch = /height: \[-0\.30, -0\.50, -0\.72, -0\.88, -0\.72, -0\.50, -0\.30\]/.test(envSrc);
+const riverBedLateralMatch = /lateral: \[-2\.45, -1\.75, -0\.88, 0, 0\.88, 1\.75, 2\.45\]/.test(envSrc);
+const riverBedHalfWidth = 2.45;
+const riverWaterHalfWidth = 5.2; // RIVER_VISUAL_HALF_WIDTH：水面视觉半宽
+const riverBedHighestWithJitter = -0.30 + 0.012; // buildRiverBed 的确定性 ±0.012m 抖动
+const riverLowestWater = 0.04 - (0.160 + 0.055 + 0.025);
+check('distant mountain cones become forest ridge, boundary forest, air-wall guard and animated low-poly river',
+  !/mountainGeo/.test(envSrc) && !/mountainCount = 26 \+ 20/.test(envSrc) &&
+  /buildForestHorizon/.test(envSrc) && /Horizon_ForestRidge/.test(envSrc) &&
+  /Horizon_Forest_/.test(envSrc) && /farRidgeHeight/.test(envSrc) &&
+  /const boundaryGreens/.test(envSrc) && /const boundaryAllowed =/.test(envSrc) &&
+  /function buildRiver/.test(envSrc) && /River_LowPoly/.test(envSrc) &&
+  /const meshSamples = riverPlan\.visualSamples/.test(envSrc) &&
+  /function updateRiverWater/.test(envSrc) &&
+  /widthDivisions = 4/.test(envSrc) && /opacity: 0\.82/.test(envSrc) &&
+  /posArray\[v \* 3 \+ 1\] = RIVER_SPEC\.waterY/.test(envSrc) &&
+  /positionAttr\.needsUpdate = true/.test(envSrc) &&
+  /updateRiverWater\(getWindTime\(\)\)/.test(envSrc) &&
+  /bedY: -0\.95/.test(envSrc) && /bankY: 0\.30/.test(envSrc) && /waterY: 0\.04/.test(envSrc) &&
+  /a1: 0\.160/.test(envSrc) && /a2: 0\.055/.test(envSrc) && /a3: 0\.025/.test(envSrc) &&
+  /bankEdgeFactor: 0\.55/.test(envSrc) && /cycles1: 9/.test(envSrc) && /cycles2: 19/.test(envSrc) &&
+  /speed1: 3\.0/.test(envSrc) && /speed2: 4\.0/.test(envSrc) &&
+  /Math\.round\(visualLength \/ 1\.79\)/.test(envSrc) &&
+  /const crest = smoothstep\(0\.12, 0\.72, heightNorm\)/.test(envSrc) &&
+  /const trough = 1 - smoothstep\(-0\.68, -0\.12, heightNorm\)/.test(envSrc) &&
+  /const RIVER_END_TAPER_LENGTH = 5\.0/.test(envSrc) &&
+  /const RIVER_VISUAL_HALF_WIDTH = 5\.2/.test(envSrc) &&
+  /const RIVER_VISUAL_EXTENSION = 50/.test(envSrc) &&
+  /endTaper = smoothstep\(/.test(envSrc) &&
+  /extensionRows = Math\.max\(1, Math\.ceil\(RIVER_VISUAL_EXTENSION \/ visualRowSpacing\)\)/.test(envSrc) &&
+  /const visualSamples = \[\.\.\.leftExtension, \.\.\.visualCore, \.\.\.rightExtension\]/.test(envSrc) &&
+  /const width = RIVER_VISUAL_HALF_WIDTH \* endTaper/.test(envSrc) &&
+  /function buildRiverEndBanks/.test(envSrc) && /mesh\.name = 'River_EndBanks'/.test(envSrc) &&
+  /lateral: \[-4\.75, -6\.5, -10\.0, -16\.0, -26\.0\]/.test(envSrc) &&
+  /lateral: \[4\.75, 6\.5, 10\.0, 16\.0, 26\.0\]/.test(envSrc) &&
+  /map: terrainMap, vertexColors: true/.test(envSrc) &&
+  /buildRiverEndBanks\(\);/.test(envSrc) &&
+  riverBedHeightsMatch && riverBedLateralMatch && riverBedHalfWidth < riverWaterHalfWidth &&
+  riverBedHighestWithJitter < riverLowestWater &&
+  /function buildRiverBed/.test(envSrc) && /mesh\.name = 'River_Bed'/.test(envSrc) &&
+  /registerStaticPedestal\(samples\[i\]\.x, samples\[i\]\.z, RIVER_SPEC\.collisionRadius, 'river'\)/.test(envSrc));
+check('tree crowns vary local rotation, offset and scale before batching',
+  /crown\.position\.set\(/.test(envSrc) && /crown\.rotation\.y = Math\.random/.test(envSrc) &&
+  /crown\.scale\.set\(/.test(envSrc));
+check('grass instances consume cluster spread, scale and hue variation',
+  /const \[cx, cz, spread, baseScale, hueShift\] = clusters/.test(envSrc) &&
+  /Math\.sqrt\(Math\.random\(\)\) \* spread/.test(envSrc) &&
+  /baseScale/.test(envSrc) && /hueShift/.test(envSrc));
 
 // ---------- 7. 右侧弯道：柔和顺滑的大弧线 ----------
 function turnAt(points, k) {
@@ -391,6 +486,8 @@ globalThis.__roadSamples = samples.map((p) => [p.x, p.z]);
   'const GARAGE_CLEAR_MARGIN = 2;\n' +
   'const BOARD_BACK = 5.6; const BOARD_HALF_W = 3.8; const BOARD_CLEAR_HALF_D = 1.4;\n' +
   'const roadSamples = globalThis.__roadSamples;\n' +
+  'const isPondEnabled = globalThis.__pondWorldApi.isPondEnabled;\n' +
+  'const isInPondReserve = globalThis.__pondWorldApi.isInPondReserve;\n' +
   clearFns + '\n' +
   'globalThis.__clearApi = { nearRoad, isInGaragePad, isInStartRoundabout, isInShowcaseBoard, ' +
   'isInParkingZone, isInExcludedArea, canPlaceProp, findClearSpot };'
@@ -408,6 +505,10 @@ check('START roundabout and showcase boards are excluded from placement',
   !clearApi.canPlaceProp(-19, -8, 0) &&
   !clearApi.canPlaceProp(TIMELINE_NODES[0].x, TIMELINE_NODES[0].z + 5.6, 0));
 check('far open grass is accepted', clearApi.canPlaceProp(70, -70, 1));
+check('former pond site is freed from placement exclusion and pond build call is removed',
+  clearApi.canPlaceProp(-36, 20, 0) && clearApi.canPlaceProp(-30, 20, 0) &&
+  clearApi.canPlaceProp(-27, 20, 0) &&
+  !/buildPond|isPondEnabled\(\)|isInPondReserve\(/.test(envSrc));
 const moved = clearApi.findClearSpot(samples[80].x, samples[80].z, 1);
 check('findClearSpot relocates a road blocker to grass',
   moved !== null && clearApi.canPlaceProp(moved.x, moved.z, 1));
@@ -416,7 +517,7 @@ for (const [sx, sz] of [[-8, -8], [2, -8], [12, -8]]) {
   check(`sculpture spot (${sx},${sz}) clears road`, clearApi.canPlaceProp(sx, sz, 0.5));
 }
 check('trees/rocks/blocks all pass through the clearance filter',
-  /if \(!canPlaceProp\(x, z, 1\.2\)\) continue;/.test(envSrc) &&
+  /canPlaceProp\(x, z, 1\.2\)/.test(envSrc) && /findClearSpot\(x, z, 1\.2\)/.test(envSrc) &&
   /if \(!canPlaceProp\(cx, cz, 2\.6\)\) return;/.test(envSrc) &&
   /if \(!canPlaceProp\(bx, bz, Math\.max\(w, d\) \/ 2\)\) return;/.test(envSrc));
 
@@ -492,12 +593,24 @@ check('five vehicles have distinct driving personalities',
   sport.maxSpeed > classic.maxSpeed && sport.accel > classic.accel &&
   offroad.mass > classic.mass && camper.length > classic.length);
 const yAssignments = [...mainSrc.matchAll(/car\.position\.y\s*=\s*([^;]+);/g)].map((m) => m[1].trim());
-check('car.position.y is zero or the declared GLB ground lift on every path',
-  yAssignments.length >= 2 && yAssignments.every((v) => v === '0' || v === 'car.userData.groundLift || 0'));
-check('suspension rotates only body shell, never the whole car',
+check('vehicle height comes from terrain wheel sampling and preserves GLB groundLift',
+  /function sampleTerrainPose/.test(mainSrc) && /function applyVehicleTerrainPose/.test(mainSrc) &&
+  /getTerrainHeightAt\(wx, wz\)/.test(mainSrc) &&
+  /car\.position\.y = pose\.average \+ \(car\.userData\.groundLift \|\| 0\)/.test(mainSrc) &&
+  /tracks\.sample\(\{[\s\S]*?groundYAt: getTerrainHeightAt/.test(mainSrc) &&
+  /applyVehicleTerrainPose\(dt, false\)/.test(mainSrc) &&
+  yAssignments.length >= 1 && yAssignments.every((v) => !/^car\.position\.y = (car\.userData\.groundLift \|\| 0);$/.test(v)));
+check('terrain pose tilts car root while suspension still rotates only the body shell',
   /body\.rotation\.x = clamp\(bodyPitch/.test(mainSrc) &&
   /body\.rotation\.z = clamp\(bodyRoll/.test(mainSrc) &&
-  !/car\.rotation\.[xz]/.test(mainSrc));
+  /car\.rotation\.x = terrainPitch/.test(mainSrc) &&
+  /car\.rotation\.z = terrainRoll/.test(mainSrc) &&
+  /car\.rotation\.order = 'YXZ'/.test(mainSrc));
+check('main consumes weight transfer and clears fixed tracks on every discontinuity',
+  /getWeightTransferRoll\(steerAngle, speed, drive\)/.test(mainSrc) &&
+  /createTrackPool\(scene\)/.test(mainSrc) &&
+  /tracks\.sample\(/.test(mainSrc) && /tracks\.update\(dt\)/.test(mainSrc) &&
+  [...mainSrc.matchAll(/tracks\.reset\(\);/g)].length >= 3);
 
 check('sun bias=-0.0001 and normalBias cut to 0.002',
   /sun\.shadow\.bias = -0\.0001;/.test(mainSrc) &&
@@ -507,7 +620,7 @@ check('sun shadow camera tightened to ±45',
   /sun\.shadow\.camera\.left = -SUN_SHADOW_EXTENT;/.test(mainSrc));
 check('sun follows exact car position without lerp',
   /sun\.position\.set\(\s*car\.position\.x \+ SUN_OFFSET\.x, SUN_OFFSET\.y, car\.position\.z \+ SUN_OFFSET\.z\s*\)/.test(mainSrc) &&
-  /sun\.target\.position\.set\(car\.position\.x, 0, car\.position\.z\)/.test(mainSrc));
+  /sun\.target\.position\.set\(car\.position\.x, car\.position\.y, car\.position\.z\)/.test(mainSrc));
 check('car matrix refreshed before sun sync, both before render',
   /car\.updateMatrixWorld\(true\);\s*\n\s*updateSunShadow\(\);/.test(mainSrc) &&
   /updateSunShadow\(\);\s*\n\s*updateHud\(dt\);\s*\n\s*renderer\.render/.test(mainSrc));
@@ -609,9 +722,10 @@ check('G key and garage button open the minimal vehicle picker',
   /#btnGarage/.test(mainSrc) &&
   /vehicle-card__list/.test(read('index.html')) &&
   !/stat|bar|progress/.test(/<section class="vehicle-card"[\s\S]*?<\/section>/.exec(read('index.html'))?.[0] || ''));
-check('switch bounce animates bodyGroup only',
+check('switch bounce animates bodyGroup only while terrain pose drives the car root',
   /body\.position\.y = 0\.38 \* Math\.exp\(-6\.5 \* bounceT\)/.test(mainSrc) &&
-  /car\.position\.y = car\.userData\.groundLift \|\| 0;/.test(mainSrc));
+  /applyVehicleTerrainPose\(0, true\)/.test(mainSrc) &&
+  /applyVehicleTerrainPose\(dt, false\)/.test(mainSrc));
 
 // ---------- 12. P2-1：GPU 草海风摆 + 风格化尘土粒子池 ----------
 const stylizeSrc = read('stylize.js');
@@ -661,6 +775,41 @@ check('stylizeScene traversal never downgrades a wind material',
   windMat.customProgramCacheKey() === 'codepark-stylized-wind-v1' &&
   windMat.userData.__stylizeWind === true);
 
+const paintMat = new THREE.MeshStandardMaterial({ color: 0xff7864 });
+paintMat.name = 'M_Body';
+paintMat.userData.stylizeRole = 'car-paint-body';
+stylizeApi.stylizeMaterial(paintMat);
+const paintShader = {
+  uniforms: {},
+  vertexShader: '#include <common>\nvoid main() {\n#include <begin_vertex>\n}\n',
+  fragmentShader: '#include <common>\nvoid main() {\n#include <opaque_fragment>\n}\n'
+};
+paintMat.onBeforeCompile(paintShader);
+check('car paint uses a separate UV shader and program cache key',
+  paintMat.customProgramCacheKey() === 'codepark-stylized-paint-v1' &&
+  /varying vec2 vCarPaintUv;/.test(paintShader.vertexShader) &&
+  /vCarPaintUv\s*=\s*uv;/.test(paintShader.vertexShader) &&
+  !/uniform float uTime;/.test(paintShader.vertexShader));
+check('car paint maps UV y=0 to bright coral and y=1 to dark coral before lighting',
+  /uniform vec3 uCarPaintLight;/.test(paintShader.fragmentShader) &&
+  /uniform vec3 uCarPaintDark;/.test(paintShader.fragmentShader) &&
+  /mix\(\s*uCarPaintLight,\s*uCarPaintDark,\s*clamp\(\s*vCarPaintUv\.y/.test(paintShader.fragmentShader) &&
+  paintShader.fragmentShader.indexOf('color += totalEmissiveRadiance;') >
+    paintShader.fragmentShader.indexOf('vec3 color = min('));
+const paintScene = new THREE.Scene();
+const paintMesh = new THREE.Mesh(new THREE.BoxGeometry(), paintMat);
+paintScene.add(paintMesh);
+stylizeApi.stylizeScene(paintScene);
+check('scene traversal is idempotent and never downgrades car paint',
+  paintMat.userData.__stylizePaint === true &&
+  paintMat.customProgramCacheKey() === 'codepark-stylized-paint-v1');
+const solidMat = new THREE.MeshStandardMaterial({ color: 0x7b9459 });
+paintScene.add(new THREE.Mesh(new THREE.BoxGeometry(), solidMat));
+stylizeApi.stylizeScene(paintScene);
+check('non-role scene materials never join the car paint variant',
+  solidMat.userData.__stylizePaint !== true &&
+  solidMat.customProgramCacheKey() === 'codepark-stylized-v1');
+
 check('grass sea is taller, denser, wind-stylized and uses the shared exclusion gate',
   /const GRASS_COUNT = 5000;/.test(envSrc) &&
   /const h = 0\.45 \+ i \* 0\.10;/.test(envSrc) &&
@@ -687,6 +836,8 @@ check('dust uses a stylized low-poly instanced mesh, never bare Points',
   /export const DUST_CAPACITY = 72;/.test(particleSrc) &&
   /new THREE\.DodecahedronGeometry\(1, 0\)/.test(particleSrc) &&
   /stylizeMaterial\(new THREE\.MeshStandardMaterial/.test(particleSrc) &&
+  /GRAVEL_TONES/.test(particleSrc) && /surface = 'grass'/.test(particleSrc) &&
+  /surface === 'gravel'/.test(particleSrc) &&
   !/THREE\.Points/.test(particleSrc));
 (0, eval)(
   'const THREE = globalThis.__THREE;\n' +
@@ -714,6 +865,9 @@ check('main.js wires wind clock, driving dust, stone landing and one-pass update
   /updateStylize\(sun, dt\)/.test(mainSrc) &&
   /createDustPool\(scene\)/.test(mainSrc) &&
   /updateDrivingDust\(dt, throttle/.test(mainSrc) &&
+  /const rollingGravel = onGravel && speedRatio > 0\.12/.test(mainSrc) &&
+  /onGravel \? 'gravel' : 'grass'/.test(mainSrc) &&
+  /dust\.emit\(dx, dz, intensity, getTerrainHeightAt\(dx, dz\), surface\)/.test(mainSrc) &&
   /updateLetterLandingDust\(\)/.test(mainSrc) &&
   /dust\.update\(dt\)/.test(mainSrc));
 
@@ -728,12 +882,12 @@ check('branding is CODEPARK across title, HUD and achievement toast',
   !/DRIVE LAND|DRIVELAND/.test(
     indexHtml + mainSrc + read('projects.js') + read('projects/demo.html') + read('server.mjs')
   ));
-check('three moods are configured with sunset matching the P0 lighting truth',
+check('three moods configure the refined warm key and higher sunset sun angle',
   /export const MOODS = \{/.test(stylizeSrc) &&
   /day: \{/.test(stylizeSrc) && /sunset: \{/.test(stylizeSrc) && /night: \{/.test(stylizeSrc) &&
-  /lightColor: 0xffe0c0, shadowTint: 0x5f6c9e, groundTint: 0x7d8a52/.test(stylizeSrc) &&
-  /sunColor: 0xffe0c0, sunIntensity: 1\.25, sunOffset: \[40, 15, 22\]/.test(stylizeSrc) &&
-  /fog: 0xdd9f8a, fogNear: 70, fogFar: 240/.test(stylizeSrc));
+  /lightColor: 0xffd5ae, shadowTint: 0x68739f, groundTint: 0x83945c/.test(stylizeSrc) &&
+  /sunColor: 0xffd5ae, sunIntensity: 1\.25, sunOffset: \[40, 26, 22\]/.test(stylizeSrc) &&
+  /fog: 0xdca58f, fogNear: 75, fogFar: 250/.test(stylizeSrc));
 check('setStylizeMood links shader uniforms, sun, fog, sky and exposure',
   /export function setStylizeMood\(mood, ctx = null\)/.test(stylizeSrc) &&
   /uniforms\.uLightColor\.value\.setHex\(cfg\.lightColor\)/.test(stylizeSrc) &&
@@ -815,11 +969,11 @@ check('night mood is the cool moonlight configuration',
   moodApi.MOODS.night.exposure === 1.10);
 moodApi.setStylizeMood('sunset');
 const sunMacro = moodApi.MOODS.sunset;
-check('switching back to sunset fully restores the P0 uniform values',
+check('switching back to sunset fully restores the refined uniform values',
   moodApi.getStylizeMood() === 'sunset' &&
-  sunMacro.shadowTint === 0x5f6c9e && sunMacro.groundTint === 0x7d8a52 &&
-  sunMacro.ambient === 0x8090c0 && sunMacro.ambientStrength === 0.18 &&
-  sunMacro.bounceStrength === 0.30 && sunMacro.exposure === 1.02);
+  sunMacro.shadowTint === 0x68739f && sunMacro.groundTint === 0x83945c &&
+  sunMacro.ambient === 0x8794bd && sunMacro.ambientStrength === 0.20 &&
+  sunMacro.bounceStrength === 0.28 && sunMacro.exposure === 1.02);
 
 // 真实 Three.js 验证：车灯世界坐标 / 灯头数组能被写进共享 uniform，并随 mood 归零
 moodApi.updateNightLighting({

@@ -13,6 +13,8 @@ import { stylizeMaterial } from './stylize.js';
 export const DUST_CAPACITY = 72;
 const DUST_BASE_SIZE = 0.13;
 const WARM_TONES = [0xd8b68a, 0xc9a77c, 0xe2c59b];
+// 碎石土路的尘土更浅、更细、上升更低，避免与铺装主路/草地的暖尘土完全同色。
+const GRAVEL_TONES = [0xcdbb9c, 0xd8c7aa, 0xb9a68a, 0xe0d2b8];
 
 export function createDustPool(scene) {
   const geometry = new THREE.DodecahedronGeometry(1, 0);
@@ -45,8 +47,11 @@ export function createDustPool(scene) {
   let cursor = 0;
 
   // intensity 越大，一次扬起的颗粒越多、寿命越长、团块越大。
-  function emit(x, z, intensity = 1) {
+  // surface='gravel' 时改用浅色细尘，并降低上升速度/体积，模拟碎石土路被车轮卷起的干尘。
+  function emit(x, z, intensity = 1, baseY = 0, surface = 'grass') {
     const n = Math.max(3, Math.min(8, Math.round(3 + intensity * 3)));
+    const gravel = surface === 'gravel';
+    const tones = gravel ? GRAVEL_TONES : WARM_TONES;
     for (let k = 0; k < n; k++) {
       const p = particles[cursor];
       cursor = (cursor + 1) % DUST_CAPACITY;
@@ -54,15 +59,15 @@ export function createDustPool(scene) {
       const r = 0.12 + Math.random() * 0.42;
       p.x = x + Math.cos(a) * r * 0.4;
       p.z = z + Math.sin(a) * r * 0.4;
-      p.y = 0.05 + Math.random() * 0.12;
+      p.y = baseY + 0.05 + Math.random() * (gravel ? 0.1 : 0.12);
       p.vx = Math.cos(a) * r * (0.55 + Math.random() * 0.5);
       p.vz = Math.sin(a) * r * (0.55 + Math.random() * 0.5);
-      p.vy = 0.35 + Math.random() * 0.65;
+      p.vy = (gravel ? 0.24 : 0.35) + Math.random() * (gravel ? 0.42 : 0.65);
       p.maxLife = 0.55 + Math.random() * 0.45 + intensity * 0.12;
       p.life = p.maxLife;
-      p.size = DUST_BASE_SIZE * (0.7 + Math.random() * 0.6) * (0.75 + intensity * 0.35);
+      p.size = DUST_BASE_SIZE * (0.7 + Math.random() * 0.6) * (0.75 + intensity * 0.35) * (gravel ? 0.86 : 1);
       p.spin = (Math.random() - 0.5) * 3;
-      p.tone = WARM_TONES[(Math.random() * WARM_TONES.length) | 0];
+      p.tone = tones[(Math.random() * tones.length) | 0];
       p.active = true;
     }
   }

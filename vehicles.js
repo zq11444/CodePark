@@ -87,6 +87,12 @@ export function getVehicleSpec(id) {
   return VEHICLES.find((v) => v.id === id) || VEHICLES[0];
 }
 
+export function getWeightTransferRoll(steerAngle, speed, drive) {
+  const steer = Math.min(1, Math.max(-1, steerAngle / Math.max(0.01, drive.maxSteer)));
+  const speedRatio = Math.min(1, Math.max(0, Math.abs(speed) / Math.max(1, drive.maxSpeed)));
+  return steer * speedRatio * 0.085;
+}
+
 // 由车辆真实尺寸推导 2-Circle 碰撞：和原经典车公式完全一致，换车后不会出现
 // 碰撞盒比车身大（撞空气）或比车身小（穿模）的情况。
 export function collisionFromSpec(spec) {
@@ -117,20 +123,50 @@ export async function preloadVehicles() {
   return true;
 }
 
-function buildRedSUVGLTF(spec) {
-  const root = redSUVTemplate.clone(true);
+export function getRedSUVPaintRole(mesh, material = mesh.material) {
+  if (!mesh.isMesh || !material || material.name !== 'M_Body') return null;
+  const uv = mesh.geometry && mesh.geometry.attributes && mesh.geometry.attributes.uv;
+  if (!uv || uv.itemSize !== 2 || uv.count === 0) return null;
+  if (mesh.name === 'Body_Painted') return 'car-paint-body';
+  if (/^Wheel_(FL|FR|RL|RR)_Hub$/.test(mesh.name)) return 'car-paint-hub';
+  return null;
+}
+
+export function prepareRedSUVMaterials(root) {
   const materials = new Map();
-  const cloneMaterial = (material) => {
-    if (!materials.has(material.uuid)) materials.set(material.uuid, material.clone());
-    return materials.get(material.uuid);
+  const cloneMaterial = (material, role) => {
+    const key = `${material.uuid}:${role || 'solid'}`;
+    if (!materials.has(key)) {
+      const clone = material.clone();
+      if (role) clone.userData.stylizeRole = role;
+      else delete clone.userData.stylizeRole;
+      materials.set(key, clone);
+    }
+    return materials.get(key);
   };
   root.traverse((mesh) => {
     if (!mesh.isMesh) return;
-    mesh.material = Array.isArray(mesh.material)
-      ? mesh.material.map(cloneMaterial) : cloneMaterial(mesh.material);
+    if (Array.isArray(mesh.material)) {
+      mesh.material = mesh.material.map((material) =>
+        cloneMaterial(material, getRedSUVPaintRole(mesh, material)));
+    } else {
+      mesh.material = cloneMaterial(mesh.material, getRedSUVPaintRole(mesh));
+    }
     mesh.castShadow = true;
     mesh.receiveShadow = true;
   });
+  return root;
+}
+
+export function getRedSUVWheelSpinners(pivot) {
+  return ['Tire', 'Hub']
+    .map((part) => pivot.getObjectByName(`${pivot.name}_${part}`))
+    .filter((node) => node && node.parent === pivot);
+}
+
+function buildRedSUVGLTF(spec) {
+  const root = redSUVTemplate.clone(true);
+  prepareRedSUVMaterials(root);
   const groundLift = Number(root.userData.groundLift) || 0;
   root.position.set(0, groundLift, 0);
   root.userData.assetType = 'glb';
@@ -138,7 +174,7 @@ function buildRedSUVGLTF(spec) {
   const bodyGroup = byName('Car_Body');
   const wheels = ['Wheel_FL', 'Wheel_FR', 'Wheel_RL', 'Wheel_RR'].map(byName);
   const frontPivots = [byName('Wheel_FL'), byName('Wheel_FR')];
-  const spinners = wheels.flatMap((pivot) => pivot.children.filter((child) => child.isMesh));
+  const spinners = wheels.flatMap(getRedSUVWheelSpinners);
   const taillights = [byName('Taillight_L'), byName('Taillight_R')];
   const headlights = [byName('Headlight_L'), byName('Headlight_R')];
   const headMat = headlights[0].material;

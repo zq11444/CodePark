@@ -25,7 +25,6 @@ export const BOARD_HALF_W = BOARD_W / 2 + 0.6;
 
 const showcases = [];
 let targetScene = null;
-function returnSceneAdd(mesh) { targetScene.add(mesh); }
 
 function fitFont(ctx, text, max, start, family) {
   let size = start;
@@ -210,9 +209,6 @@ export function makeScreenTexture(node, renderer) {
     ? makeBlogCardTexture(node, renderer)
     : makeMaintenanceTexture(node, renderer);
 }
-
-// 兼容旧调用名
-export const makeBoardTexture = makeScreenTexture;
 
 // 顶部灯牌：项目名清晰写在横梁上
 function makeTitleTexture(node, renderer) {
