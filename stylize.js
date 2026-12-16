@@ -26,9 +26,8 @@ const PALETTE = {
 };
 
 // ------------------------------------------------------------
-// P2-2：三档氛围配置。sunset 的数值严格取自 P0 运行时真值，
-// 因此 setStylizeMood('sunset') 能把 shader / 光照 / 雾 / 天空完全还原回 P0。
-// day / night 只改颜色与强度，不碰任何 shader 注入点与几何，P0 链路零风险。
+// P2-2：三档氛围配置。每档集中定义光色、阴影、反弹色、雾与天空；
+// setStylizeMood 只更新数值，日 / 夜 / 傍晚往返时不改变 shader 结构。
 // ------------------------------------------------------------
 export const MOODS = {
   day: {
@@ -43,14 +42,12 @@ export const MOODS = {
   },
   sunset: {
     label: '傍晚',
-    // lightColor 与 sun.color 同值：updateStylize 每帧用 sun.color 覆盖 uLightColor，
-    // 保持两者一致才能让 setStylizeMood('sunset') 精确还原 P0 的运行时表现。
-    lightColor: 0xffe0c0, shadowTint: 0x5f6c9e, groundTint: 0x7d8a52,
-    ambient: 0x8090c0, ambientStrength: 0.18, bounceStrength: 0.30,
-    sunColor: 0xffe0c0, sunIntensity: 1.25, sunOffset: [40, 15, 22],
-    fog: 0xdd9f8a, fogNear: 70, fogFar: 240, background: 0x57608f, exposure: 1.02,
+    lightColor: 0xffd5ae, shadowTint: 0x68739f, groundTint: 0x83945c,
+    ambient: 0x8794bd, ambientStrength: 0.20, bounceStrength: 0.28,
+    sunColor: 0xffd5ae, sunIntensity: 1.25, sunOffset: [40, 26, 22],
+    fog: 0xdca58f, fogNear: 75, fogFar: 250, background: 0x57608f, exposure: 1.02,
     headlight: 0.25, lamp: 0.18,
-    ambientLight: 0.32, hemiSky: 0xffd9a8, hemiGround: 0x7a8f96, hemiIntensity: 0.78,
+    ambientLight: 0.32, hemiSky: 0xffdfc0, hemiGround: 0x829677, hemiIntensity: 0.8,
     sky: { top: '#2c3a63', upper: '#4e5583', mid: '#8a7a9b', warm: '#cf8f93', horizon: 0xf0a978, glow: 'rgba(255, 206, 150, 0.22)' }
   },
   night: {
@@ -99,6 +96,11 @@ const windUniforms = {
   uTime: { value: 0 }
 };
 
+const paintUniforms = {
+  uCarPaintLight: { value: new THREE.Color(0xff8a72) },
+  uCarPaintDark: { value: new THREE.Color(0xb63f4b) }
+};
+
 // ------------------------------------------------------------
 // 3. 顶点注入：拿到世界坐标 + 世界法线（自己算，避免依赖 three 的内部 varying）
 // ------------------------------------------------------------
@@ -111,6 +113,21 @@ varying vec3 vStylWorldNormal;
 // 否则 begin_vertex 之后拿不到时间；片元阶段完全不需要它。
 const WIND_HEAD = /* glsl */`
 uniform float uTime;
+`;
+
+const PAINT_VERT_HEAD = /* glsl */`
+varying vec2 vCarPaintUv;
+`;
+const PAINT_VERT_BODY = /* glsl */`
+vCarPaintUv = uv;
+`;
+const PAINT_FRAG_HEAD = /* glsl */`
+varying vec2 vCarPaintUv;
+uniform vec3 uCarPaintLight;
+uniform vec3 uCarPaintDark;
+`;
+const PAINT_BASE_COLOR = /* glsl */`
+vec3 baseColor = mix( uCarPaintLight, uCarPaintDark, clamp( vCarPaintUv.y, 0.0, 1.0 ) );
 `;
 
 // P2-1 修复：行进草浪。注入点仍严格位于 #include <begin_vertex> 之后、
@@ -333,38 +350,48 @@ const FRAG_BODY = /* glsl */`
 export function stylizeMaterial(material, options = {}) {
   if (!material || !material.isMeshStandardMaterial) return material;
   const wantWind = !!options.wind;
+  const wantPaint = !!options.paint || /^car-paint-(body|hub)$/.test(material.userData.stylizeRole || '');
+  const wasWind = !!material.userData.__stylizeWind;
+  const wasPaint = !!material.userData.__stylizePaint;
 
-  // P2-1 升级规则：
-  //  - 已风格化且已是 wind → 直接返回（stylizeScene 每帧/每次换车都会遍历，必须幂等）
-  //  - 已风格化但无 wind → 只有显式传 { wind: true } 才升级，绝不反向降级
-  //  - 未风格化 → 按本次选项创建
-  if (material.userData.__stylized) {
-    if (!wantWind || material.userData.__stylizeWind) return material;
-  }
+  if (material.userData.__stylized &&
+      (!wantWind || wasWind) && (!wantPaint || wasPaint)) return material;
+
+  const useWind = wantWind || wasWind;
+  const usePaint = wantPaint || wasPaint;
   material.userData.__stylized = true;
-  material.userData.__stylizeWind = wantWind;
+  material.userData.__stylizeWind = useWind;
+  material.userData.__stylizePaint = usePaint;
 
-  // begin_vertex 之后立刻风摆，随后才进入 VERT_BODY 算 vStylWorldPos。
-  // 这条顺序是硬约束：写反了草会按"未摆动"的世界坐标吃光影，和 P0 脱节。
-  const vertBody = wantWind
-    ? VERT_BODY.replace('#include <begin_vertex>', '#include <begin_vertex>\n' + WIND_BODY)
-    : VERT_BODY;
+  let vertBody = VERT_BODY;
+  if (useWind) {
+    vertBody = vertBody.replace('#include <begin_vertex>', '#include <begin_vertex>\n' + WIND_BODY);
+  }
+  if (usePaint) {
+    vertBody = vertBody.replace('#include <begin_vertex>', '#include <begin_vertex>\n' + PAINT_VERT_BODY);
+  }
+  const fragBody = usePaint
+    ? FRAG_BODY.replace('vec3 baseColor = diffuseColor.rgb;', PAINT_BASE_COLOR)
+    : FRAG_BODY;
 
   material.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, uniforms);
-    if (wantWind) Object.assign(shader.uniforms, windUniforms);
+    if (useWind) Object.assign(shader.uniforms, windUniforms);
+    if (usePaint) Object.assign(shader.uniforms, paintUniforms);
 
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\n' + VERT_HEAD + (wantWind ? WIND_HEAD : ''))
+      .replace('#include <common>', '#include <common>\n' + VERT_HEAD +
+        (useWind ? WIND_HEAD : '') + (usePaint ? PAINT_VERT_HEAD : ''))
       .replace('#include <begin_vertex>', vertBody);
 
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\n' + FRAG_HEAD)
-      .replace('#include <opaque_fragment>', FRAG_BODY);
+      .replace('#include <common>', '#include <common>\n' + FRAG_HEAD + (usePaint ? PAINT_FRAG_HEAD : ''))
+      .replace('#include <opaque_fragment>', fragBody);
   };
 
-  // 独立缓存键：wind 变体必须和基础 P0 变体分开，否则 three 会复用旧程序。
-  const cacheKey = wantWind ? 'codepark-stylized-wind-v1' : 'codepark-stylized-v1';
+  const cacheKey = useWind && usePaint ? 'codepark-stylized-wind-paint-v1'
+    : useWind ? 'codepark-stylized-wind-v1'
+    : usePaint ? 'codepark-stylized-paint-v1' : 'codepark-stylized-v1';
   material.customProgramCacheKey = () => cacheKey;
   material.needsUpdate = true;
   return material;
@@ -428,7 +455,7 @@ export function updateNightLighting(state) {
 
 // ------------------------------------------------------------
 // 8. P2-2：氛围切换。只改 uniform / 灯光 / 雾 / 天空的色值，
-//    绝不触碰 shader 注入链，所以 sunset 能精确还原 P0。
+//    绝不触碰 shader 注入链，所以 sunset 能精确还原傍晚品牌预设。
 //    ctx 由 main.js 注入（sun / scene / renderer / ambient / hemi / sky），
 //    缺省时仅更新共享 uniform —— Node 单测无需 DOM 也能验证还原。
 // ------------------------------------------------------------

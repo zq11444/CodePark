@@ -80,7 +80,6 @@ function hasTrueDiagonal(strokes) {
 }
 
 for (const ch of letters) {
-  const g = api.VECTOR_GLYPHS[ch];
   const shapes = api.glyphShapes(ch, 0.3);
   check(`${ch}: produces extrudable shape`, shapes.length >= 1 && shapes.every((s) => s.pts.length >= 3));
 }

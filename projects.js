@@ -10,9 +10,9 @@
  *   - x / z                       路侧停车框中心坐标（地面 180×180，边界 ±87.5）
  *   - roadX / roadZ               该展位旁的柏油公路中心线坐标（停车框在公路外侧）
  *
- * 节点 1 指向本地博客：D:\CodePark\个人博客网站\home.html
- * 浏览器不接受 Windows 绝对路径作为 URL，所以这里用等价的相对路径：
- *   '../个人博客网站/home.html'（file:// 与本地服务器均可用）
+ * 节点 1 指向 ZQ 的博客「灯的拾石记」：https://zengqing.icu/
+ * 远程站点已允许被 iframe 嵌入；若对方后续添加 X-Frame-Options/CSP，
+ * 预览弹窗会被浏览器拦截，此时可改用「新标签页打开」。
  * 想切回示例页时，把 url 改回 './projects/demo.html' 即可。
  */
 
@@ -26,10 +26,10 @@ export const SITE_TITLE = 'CodePark';
 export const TIMELINE_NODES = [
   {
     date: '2026.11.26',
-    title: '个人博客',
-    description: '驶入停车区，按 E 或点击按钮访问我的个人博客网站',
-    url: '../个人博客网站/home.html',
-    // 放一张 800x500 左右的博客截图到 assets/blog-preview.png 即可自动显示在 3D 展板上；
+    title: '灯的拾石记',
+    description: '驶入停车区，按 E 或点击按钮访问 ZQ 的博客「灯的拾石记」',
+    url: 'https://zengqing.icu/',
+    // 放一张 16:10 的博客截图到 assets/blog-preview.png 即可自动显示在 3D 展板上；
     // 文件缺失时展板会兜底画一张明亮清新的模拟博客卡片，不会黑屏。
     previewImage: './assets/blog-preview.png',
     status: 'published',

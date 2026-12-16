@@ -1,0 +1,213 @@
+{
+  "name": "forest-kit",
+  "description": "Runtime env kit extracted from the Forest Pond source scene",
+  "sourceBlend": "assets/terrain/forest-pond.blend",
+  "sourceAuthor": "Uncle.Ami (Forest Pond); HDRI not used",
+  "licenseNote": "Original source did not state an additional license; reuse is by project owner request for local experimentation.",
+  "material": "CP_VertexColor: one PBR material, per-face colors baked into COLOR_0",
+  "normalization": {
+    "Pine_A/B/C": "base at z=0, height normalized to 4.0m",
+    "Grass_A/B/C": "base at z=0, height normalized to 0.55m",
+    "Rock_A/B/C/D": "base at z=0, max dimension normalized to 1.0m",
+    "Branch_A/B/C": "laid flat, base at z=0, max dimension normalized to 1.0m"
+  },
+  "assets": {
+    "Pine_A": {
+      "name": "Pine_A",
+      "sourceObjects": [
+        "Pine1.001",
+        "Circle.004",
+        "Circle.007",
+        "Circle.013",
+        "Circle.019",
+        "Circle.020"
+      ],
+      "vertices": 296,
+      "triangles": 572,
+      "scaleApplied": 1.7587,
+      "bboxSize": [
+        2.379,
+        2.484,
+        4
+      ]
+    },
+    "Pine_B": {
+      "name": "Pine_B",
+      "sourceObjects": [
+        "Pine2.005",
+        "Circle.081",
+        "Circle.082",
+        "Circle.083",
+        "Circle.084",
+        "Circle.085"
+      ],
+      "vertices": 296,
+      "triangles": 572,
+      "scaleApplied": 1.9704,
+      "bboxSize": [
+        2.467,
+        2.755,
+        4
+      ]
+    },
+    "Pine_C": {
+      "name": "Pine_C",
+      "sourceObjects": [
+        "Pine3.001",
+        "Circle.026",
+        "Circle.027",
+        "Circle.028",
+        "Circle.029",
+        "Circle.030"
+      ],
+      "vertices": 296,
+      "triangles": 572,
+      "scaleApplied": 2.4826,
+      "bboxSize": [
+        2.132,
+        2.18,
+        4
+      ]
+    },
+    "Grass_A": {
+      "name": "Grass_A",
+      "sourceObjects": [
+        "Grass.B1"
+      ],
+      "vertices": 48,
+      "triangles": 40,
+      "scaleApplied": 1.2326,
+      "bboxSize": [
+        0.255,
+        0.291,
+        0.55
+      ]
+    },
+    "Grass_B": {
+      "name": "Grass_B",
+      "sourceObjects": [
+        "Grass.B2"
+      ],
+      "vertices": 48,
+      "triangles": 40,
+      "scaleApplied": 1.6198,
+      "bboxSize": [
+        0.404,
+        0.334,
+        0.55
+      ]
+    },
+    "Grass_C": {
+      "name": "Grass_C",
+      "sourceObjects": [
+        "Grass.B3"
+      ],
+      "vertices": 66,
+      "triangles": 56,
+      "scaleApplied": 1.2247,
+      "bboxSize": [
+        0.326,
+        0.307,
+        0.55
+      ]
+    },
+    "Rock_A": {
+      "name": "Rock_A",
+      "sourceObjects": [
+        "rock.006"
+      ],
+      "vertices": 30,
+      "triangles": 56,
+      "scaleApplied": 1.8235,
+      "bboxSize": [
+        0.69,
+        1,
+        0.75
+      ]
+    },
+    "Rock_B": {
+      "name": "Rock_B",
+      "sourceObjects": [
+        "rock.005"
+      ],
+      "vertices": 38,
+      "triangles": 72,
+      "scaleApplied": 2.6086,
+      "bboxSize": [
+        0.769,
+        0.629,
+        1
+      ]
+    },
+    "Rock_C": {
+      "name": "Rock_C",
+      "sourceObjects": [
+        "rock.007"
+      ],
+      "vertices": 37,
+      "triangles": 70,
+      "scaleApplied": 2.1882,
+      "bboxSize": [
+        0.856,
+        1,
+        0.665
+      ]
+    },
+    "Rock_D": {
+      "name": "Rock_D",
+      "sourceObjects": [
+        "rock.009"
+      ],
+      "vertices": 36,
+      "triangles": 68,
+      "scaleApplied": 1.7451,
+      "bboxSize": [
+        1,
+        0.946,
+        0.855
+      ]
+    },
+    "Branch_A": {
+      "name": "Branch_A",
+      "sourceObjects": [
+        "Vert.002"
+      ],
+      "vertices": 240,
+      "triangles": 284,
+      "scaleApplied": 1.3271,
+      "bboxSize": [
+        0.781,
+        1,
+        0.032
+      ]
+    },
+    "Branch_B": {
+      "name": "Branch_B",
+      "sourceObjects": [
+        "Vert.004"
+      ],
+      "vertices": 296,
+      "triangles": 340,
+      "scaleApplied": 1.7435,
+      "bboxSize": [
+        0.624,
+        1,
+        0.049
+      ]
+    },
+    "Branch_C": {
+      "name": "Branch_C",
+      "sourceObjects": [
+        "Vert.006"
+      ],
+      "vertices": 240,
+      "triangles": 264,
+      "scaleApplied": 2.3994,
+      "bboxSize": [
+        0.781,
+        1,
+        0.058
+      ]
+    }
+  }
+}

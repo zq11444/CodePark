@@ -128,7 +128,7 @@ function pickSamples(renderer) {
     if (caps && caps.isWebGL2 && renderer.extensions && renderer.extensions.has('EXT_color_buffer_float')) {
       return 4;
     }
-  } catch (_) { /* 环境不提供 capabilities，安全降级 */ }
+  } catch { /* 环境不提供 capabilities，安全降级 */ }
   return 0;
 }
 
