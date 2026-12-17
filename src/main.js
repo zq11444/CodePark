@@ -11,7 +11,7 @@ import {
   SCULPT_YAW
 } from './statues.js';
 import {
-  buildShowcases, updateShowcases, findActiveShowcase, getTeleportTarget, getShowcaseView,
+  buildShowcases, updateShowcases, findActiveShowcase, getShowcaseView,
   buildGarage, findActiveGarage, getGarageView, GARAGE_SPOT, GARAGE_X, GARAGE_Z,
   setShowcaseNightGlow
 } from './showcase.js';
@@ -219,11 +219,29 @@ const handled = new Set([
   'KeyW', 'KeyA', 'KeyS', 'KeyD', 'Space',
   'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'
 ]);
+
+// 焦点在交互控件上时，让 Space / Enter 与方向键按控件自己的语义工作；
+// WASD 仍然可以在按钮保持焦点时驾驶（点过 UI 后直接按 W 出发的既有习惯不丢）。
+function isInteractiveControl(target) {
+  return !!(target instanceof Element && target.closest(
+    'button, a, input, select, textarea, [contenteditable], [role="button"], [role="slider"]'
+  ));
+}
+function shouldYieldDrivingKey(e) {
+  const target = e.target;
+  if (!(target instanceof Element)) return false;
+  if (target.closest('input, select, textarea, [contenteditable], [role="slider"]')) return true;
+  return e.code === 'Space' && !!target.closest('button, a, [role="button"]');
+}
 window.addEventListener('keydown', (e) => {
-  if (handled.has(e.code)) { keys[e.code] = true; e.preventDefault(); }
+  if (!handled.has(e.code) || shouldYieldDrivingKey(e)) return;
+  keys[e.code] = true;
+  e.preventDefault();
 });
 window.addEventListener('keyup', (e) => {
-  if (handled.has(e.code)) { keys[e.code] = false; e.preventDefault(); }
+  if (!handled.has(e.code)) return;
+  keys[e.code] = false;
+  if (!shouldYieldDrivingKey(e)) e.preventDefault();
 });
 window.addEventListener('blur', () => { for (const k of handled) keys[k] = false; });
 
@@ -426,8 +444,8 @@ function applyMood(mood) {
   applyVehicleLights();
   const btn = document.querySelector('#btnMood');
   if (btn) {
-    btn.setAttribute('aria-pressed', String(night));
     btn.dataset.mood = mood;
+    btn.setAttribute('aria-label', `昼夜氛围：${MOODS[mood].label} (T)`);
     const label = btn.querySelector('.mood-toggle__label');
     if (label) label.textContent = MOODS[mood].label;
   }
@@ -474,7 +492,6 @@ function toggleHeadlights() {
   if (btn) {
     btn.classList.toggle('is-off', !headlightsOn);
     btn.setAttribute('aria-pressed', String(headlightsOn));
-    btn.setAttribute('aria-label', headlightsOn ? '关闭车灯 (L)' : '打开车灯 (L)');
     const label = btn.querySelector('.light-toggle__label');
     if (label) label.textContent = headlightsOn ? '车灯' : '灯灭';
   }
@@ -910,10 +927,15 @@ const tmpFinalPos = new THREE.Vector3();
 const tmpFinalLook = new THREE.Vector3();
 
 let activeNode = null;
+let activeNodeSource = null; // 'timeline' | 'box' | null
+let lastBoxNode = null;
+let lastInGarage = false;
+let garageEntryPending = false;
 let showcaseNode = null;
 let showcaseView = null;
 let showcaseDwell = 0;
 let showcaseBlend = 0;
+const reduceMotionQuery = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
 
 function desiredCameraPosition(out) {
   cameraTmp.copy(CAM_OFFSET).applyAxisAngle(Y_AXIS, heading);
@@ -941,7 +963,10 @@ function updateCamera(dt) {
   }
   const driveLook = tmpDriveLook.copy(car.position).add(new THREE.Vector3(0, ACTIVE_CAMERA_PRESET.lookHeight, 0));
   const want = showcaseNode ? 1 : 0;
-  showcaseBlend += (want - showcaseBlend) * (1 - Math.exp(-5.5 * dt));
+  const reduceMotion = !!(reduceMotionQuery && reduceMotionQuery.matches);
+  const prevBlend = showcaseBlend;
+  if (reduceMotion) showcaseBlend = want;
+  else showcaseBlend += (want - showcaseBlend) * (1 - Math.exp(-5.5 * dt));
 
   // 速度感 FOV：仅常规驾驶追踪生效，展示视角按 showcaseBlend 完全回落，不影响构图
   const speedRatio = clamp(Math.abs(speed) / Math.max(1, drive.maxSpeed), 0, 1);
@@ -959,8 +984,15 @@ function updateCamera(dt) {
     lookTarget = tmpFinalLook.copy(driveLook).lerp(showcaseView.lookAt, showcaseBlend);
   }
 
-  camera.position.lerp(posTarget, 1 - Math.exp(-6 * dt));
-  lookAtTarget.lerp(lookTarget, 1 - Math.exp(-9 * dt));
+  // 减弱动态偏好：展示镜头的进/出与站点切换直接切镜，不做缓动飞行。
+  const snap = reduceMotion && (want === 1 || prevBlend !== showcaseBlend);
+  if (snap) {
+    camera.position.copy(posTarget);
+    lookAtTarget.copy(lookTarget);
+  } else {
+    camera.position.lerp(posTarget, 1 - Math.exp(-6 * dt));
+    lookAtTarget.lerp(lookTarget, 1 - Math.exp(-9 * dt));
+  }
   camera.lookAt(lookAtTarget);
 
   if (cameraShakeTime > 0) {
@@ -1021,14 +1053,14 @@ function emitWheelDust(intensity, fourWheels = false, surface = 'grass') {
   }
 }
 
-function updateDrivingDust(dt, throttle, speedRatio, effectiveAccel) {
+function updateDrivingDust(dt, throttle, speedRatio, effectiveAccel, brakingInput) {
   dustTimer = Math.max(0, dustTimer - dt);
   if (dustTimer > 0 || speedRatio < 0.06) return;
   if (!isOnGrass(car.position.x, car.position.z)) return;
 
   const road = getRoadInfoAt(car.position.x, car.position.z);
   const onGravel = !!(road && road.onRoad && road.kind === 'gravel');
-  const braking = keys.Space || extInput.brake || throttle < 0;
+  const braking = brakingInput || throttle < 0;
   const hardSteer = Math.abs(steerAngle) / Math.max(0.01, drive.maxSteer);
   const hardAccel = throttle > 0 && effectiveAccel > drive.accel * 0.45;
   const hardTurn = speedRatio > 0.3 && hardSteer > 0.7 && !braking;
@@ -1086,10 +1118,67 @@ const nodeHint = document.querySelector('#nodeHint');
 const modal = document.querySelector('#modal');
 const modalTitle = document.querySelector('#modalTitle');
 const modalFrame = document.querySelector('#modalFrame');
+const modalStatus = document.querySelector('#modalStatus');
+const modalStatusTitle = document.querySelector('#modalStatusTitle');
+const modalStatusDesc = document.querySelector('#modalStatusDesc');
+const modalStatusActions = document.querySelector('#modalStatusActions');
 
 let hudTimer = 0;
 let modalOpen = false;
-let teleport = null;
+let previewLoadTimer = 0;
+let previewLoadToken = 0;
+let previewAbort = null;
+let lastModalOpener = null;
+let pickerOpener = null;
+let inertedSiblings = [];
+
+// 把弹层之外的同级节点设为 inert：Tab 顺序、指针点击与 AT 浏览都只留在弹层内。
+function setInertBackground(keep) {
+  for (const el of inertedSiblings) el.inert = false;
+  inertedSiblings = [];
+  if (!keep) return;
+  for (const el of document.body.children) {
+    if (el === keep || el.inert) continue;
+    if (['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE'].includes(el.tagName)) continue;
+    el.inert = true;
+    inertedSiblings.push(el);
+  }
+}
+
+function isVisibleInLayout(el) {
+  if (!el || !el.isConnected) return false;
+  if (el.matches(':disabled')) return false;
+  const cs = getComputedStyle(el);
+  return cs.visibility !== 'hidden' && cs.display !== 'none' && el.getClientRects().length > 0;
+}
+
+function getFocusableIn(container) {
+  return [...container.querySelectorAll('button, a[href], iframe, [tabindex]')].filter((el) => {
+    if (el.closest('[inert]')) return false;
+    if (el.tabIndex < 0) return false;
+    return isVisibleInLayout(el);
+  });
+}
+
+function trapFocusIn(container, e) {
+  const items = getFocusableIn(container);
+  if (!items.length) { e.preventDefault(); return; }
+  const first = items[0];
+  const last = items[items.length - 1];
+  const active = document.activeElement;
+  if (e.shiftKey) {
+    if (active === first || !container.contains(active)) { e.preventDefault(); last.focus(); }
+  } else if (active === last || !container.contains(active)) {
+    e.preventDefault(); first.focus();
+  }
+}
+
+// 弹层用 opacity/visibility 过渡打开：等控件真正可见后再交焦点（最多约 20 帧）。
+function focusWhenVisible(el, stillOpen, tries = 20) {
+  if (!el || !stillOpen()) return;
+  if (isVisibleInLayout(el)) { el.focus({ preventScroll: true }); return; }
+  if (tries > 0) requestAnimationFrame(() => focusWhenVisible(el, stillOpen, tries - 1));
+}
 
 TIMELINE_NODES.forEach((node) => {
   const btn = document.createElement('button');
@@ -1104,7 +1193,7 @@ TIMELINE_NODES.forEach((node) => {
   name.className = 'timeline-node__name';
   name.textContent = node.title;
   btn.append(dot, date, name);
-  btn.addEventListener('click', () => startTeleport(node));
+  btn.addEventListener('click', () => selectStation(node));
   timelineBar.appendChild(btn);
 });
 
@@ -1116,6 +1205,19 @@ function updateHud(dt) {
   gearEl.textContent = speed > 0.15 ? 'D' : speed < -0.15 ? 'R' : 'N';
   const gaugeRatio = Math.min(1, Math.abs(speed) / Math.max(1, drive.maxSpeed));
   if (gaugeEl) gaugeEl.style.setProperty('--speed', (gaugeRatio * 100).toFixed(1));
+  syncTouchAction();
+}
+
+// 触屏「交互」键只在有对象可操作时可用，并把名字换成当下会发生的动作。
+function syncTouchAction() {
+  const btn = document.querySelector('#touchAction');
+  if (!btn) return;
+  const canPreview = !!(activeNode && activeNode.status === 'published');
+  const canGarage = !!findActiveGarage(car.position);
+  const label = canPreview ? '查看项目' : canGarage ? '打开车库' : '交互';
+  if (btn.textContent !== label) btn.textContent = label;
+  const disabled = modalOpen || vehiclePickerOpen || !(canPreview || canGarage);
+  if (btn.disabled !== disabled) btn.disabled = disabled;
 }
 
 function updateNodeCard(node) {
@@ -1132,29 +1234,68 @@ function updateNodeCard(node) {
   nodeCard.classList.add('is-visible');
 }
 
+function syncTimelineActive(node) {
+  [...timelineBar.children].forEach((btn, i) => {
+    const active = TIMELINE_NODES[i] === node;
+    btn.classList.toggle('is-active', active);
+    if (active) btn.setAttribute('aria-current', 'location');
+    else btn.removeAttribute('aria-current');
+  });
+}
+
+function closeStationCard() {
+  activeNode = null;
+  activeNodeSource = null;
+  updateNodeCard(null);
+  syncTimelineActive(null);
+}
+
+function clearDriveInputs() {
+  for (const k of handled) keys[k] = false;
+  touchInput.throttle = 0; touchInput.steer = 0; touchInput.brake = false;
+  padInput.throttle = 0; padInput.steer = 0; padInput.brake = false;
+}
+
 function updateNodeProximity(dt) {
   const found = findActiveShowcase(car.position);
+  const enteredBox = found && found !== lastBoxNode;
+  lastBoxNode = found;
   const inGarage = findActiveGarage(car.position);
-  if (found !== activeNode) {
+  // 车库选车卡同样是「进入车库框只触发一次」的口令：关掉后不因车还在框里又弹回来。
+  if (!inGarage) garageEntryPending = false;
+  else if (!lastInGarage) garageEntryPending = true;
+  lastInGarage = !!inGarage;
+
+  // 驶入新停车框：卡片立即出现；只有从框外进入才算一次到站。
+  if (enteredBox) {
+    if (vehiclePickerOpen) closeVehiclePicker();
     activeNode = found;
+    activeNodeSource = 'box';
     updateNodeCard(found);
-    [...timelineBar.children].forEach((btn, i) => {
-      btn.classList.toggle('is-active', TIMELINE_NODES[i] === found);
-    });
+    syncTimelineActive(found);
   }
 
-  // 停稳后才进入展示视角；一踩油门/方向键立刻切回驾驶视角。
-  // GARAGE 停车框优先：切到 3/4 侧前方车库视角并弹出选车卡片。
-  const ready = Math.abs(speed) < 1.4 && !modalOpen && !teleport && !vehiclePickerOpen;
-  if (inGarage && ready) {
+  // 驶离停车框：驶入型卡片与选中态随之收起；时间轴打开的卡不受车的位置影响。
+  if (activeNodeSource === 'box' && activeNode !== found) {
+    closeStationCard();
+    if (showcaseNode && showcaseNode !== GARAGE_SPOT) exitShowcase();
+  }
+
+  // 停稳后才进入展示视角；一踩油门/方向键立刻切回驾驶视角（见 updateDriving）。
+  // GARAGE 停车框优先：只有当前没有打开站点卡片时，才切到车库视角并弹出选车卡片。
+  const ready = Math.abs(speed) < 1.4 && !modalOpen && !vehiclePickerOpen;
+  const boxCardHere = activeNodeSource === 'box' && activeNode === found && found !== null;
+
+  if (inGarage && ready && !activeNode && garageEntryPending) {
     showcaseDwell += dt;
     if (showcaseDwell > 0.4 && showcaseNode !== GARAGE_SPOT) {
+      garageEntryPending = false;
       showcaseNode = GARAGE_SPOT;
       showcaseView = getGarageView();
       if (audio.ready) audio.playUi('enter');
       openVehiclePicker(true);
     }
-  } else if (found && ready) {
+  } else if (boxCardHere && ready) {
     showcaseDwell += dt;
     if (showcaseDwell > 0.4 && showcaseNode !== found) {
       showcaseNode = found;
@@ -1163,41 +1304,152 @@ function updateNodeProximity(dt) {
     }
   } else {
     showcaseDwell = 0;
-    // 仅离开已激活的展示场景；否则起点按 G / 点「换车」打开的选车卡会被下一帧立刻关掉。
-    if (showcaseNode && !inGarage && found === null) exitShowcase();
+    // 驶入型展示镜头在离开停车框后退出；时间轴型镜头由「继续驾驶」或驾驶输入退出。
+    if (showcaseNode && showcaseNode !== GARAGE_SPOT &&
+        activeNodeSource !== 'timeline' && found === null) {
+      exitShowcase();
+    }
   }
 }
 
-function startTeleport(node) {
-  tracks.reset();
-  const target = getTeleportTarget(node);
-  teleport = {
-    fromX: car.position.x, fromZ: car.position.z,
-    toX: target.x, toZ: target.z, t: 0
-  };
+function selectStation(node) {
+  if (modalOpen) return;
+  // 重复点当前已到站的节点：不重播镜头、不重复出声。
+  if (activeNode === node && showcaseNode === node && nodeCard.classList.contains('is-visible')) return;
+  if (vehiclePickerOpen) closeVehiclePicker(false);
+  // 选站 ≠ 开车：把车速定住，车不位移、不转向。
   speed = 0;
-  heading = target.heading;
-  exitShowcase();
-  for (const k of handled) keys[k] = false;
+  clearDriveInputs();
+  activeNode = node;
+  activeNodeSource = 'timeline';
+  updateNodeCard(node);
+  syncTimelineActive(node);
+  showcaseDwell = 0;
+  if (showcaseNode !== node) {
+    showcaseNode = node;
+    showcaseView = getShowcaseView(node);
+    if (audio.ready) audio.playUi('enter');
+  } else {
+    showcaseView = getShowcaseView(node);
+  }
 }
 
 function openPreview(node) {
   if (!node || node.status !== 'published') return;
+  // 窄屏不嵌入第三方桌面布局：390px 宽的弹窗装不下 500px 的站点，直接交给新标签页。
+  if (window.matchMedia('(max-width: 640px)').matches) {
+    openInNewTab(node);
+    return;
+  }
+  if (vehiclePickerOpen) closeVehiclePicker(false);
+  lastModalOpener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   modalTitle.textContent = node.title;
-  modalFrame.src = node.url;
   modalOpen = true;
   modal.classList.add('is-open');
   modal.setAttribute('aria-hidden', 'false');
+  setInertBackground(modal);
   for (const k of handled) keys[k] = false;
   exitShowcase();
+  startPreviewLoad(node);
+  // 等 .is-open 的样式生效（visibility 从 hidden 变 visible）后，再把焦点交给关闭按钮。
+  focusWhenVisible(document.querySelector('#btnModalClose'), () => modalOpen);
+}
+
+function setPreviewStatus(state, node) {
+  if (!modalStatus) return;
+  if (modalFrame) modalFrame.inert = true;
+  modalStatus.hidden = false;
+  modalStatus.classList.toggle('is-error', state !== 'loading');
+  if (state === 'loading') {
+    modalStatusTitle.textContent = '正在连接项目…';
+    modalStatusDesc.textContent = node ? `正在打开「${node.title}」` : '';
+    modalStatusActions.hidden = true;
+  } else if (state === 'offline') {
+    modalStatusTitle.textContent = '当前似乎处于离线状态';
+    modalStatusDesc.textContent = '恢复网络后重试，或在新标签页中打开这个项目。';
+    modalStatusActions.hidden = false;
+  } else if (state === 'slow') {
+    modalStatusTitle.textContent = '加载时间有点长';
+    modalStatusDesc.textContent = '这个站点可能暂时连不上，或不允许被嵌入预览。可以重试，或在新标签页中打开。';
+    modalStatusActions.hidden = false;
+  } else {
+    modalStatusTitle.textContent = '预览没有加载成功';
+    modalStatusDesc.textContent = '可以重试，或在新标签页中打开这个项目。';
+    modalStatusActions.hidden = false;
+  }
+}
+
+function clearPreviewLoad() {
+  if (previewLoadTimer) { window.clearTimeout(previewLoadTimer); previewLoadTimer = 0; }
+  if (previewAbort) { try { previewAbort.abort(); } catch {} previewAbort = null; }
+}
+
+function hidePreviewStatus() {
+  clearPreviewLoad();
+  if (modalStatus) modalStatus.hidden = true;
+  if (modalFrame) modalFrame.inert = false;
+}
+
+async function startPreviewLoad(node) {
+  if (!node || !node.url) return;
+  previewLoadToken += 1;
+  const token = previewLoadToken;
+  clearPreviewLoad();
+  setPreviewStatus('loading', node);
+  // 重试时先清空旧帧，确保同一个 URL 也会重新发起加载。
+  if (modalFrame.getAttribute('src') !== 'about:blank') modalFrame.src = 'about:blank';
+  if (navigator.onLine === false) {
+    setPreviewStatus('offline', node);
+    return;
+  }
+  // 先做一次不读响应的连通性探测：离线、DNS 失败或站点拒绝连接时，能给出明确失败态而不是空白帧。
+  const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+  previewAbort = ctrl;
+  let probeTimedOut = false;
+  previewLoadTimer = window.setTimeout(() => {
+    probeTimedOut = true;
+    if (ctrl) { try { ctrl.abort(); } catch {} }
+  }, 8000);
+  try {
+    await fetch(node.url, { mode: 'no-cors', cache: 'no-store', signal: ctrl ? ctrl.signal : undefined });
+  } catch {
+    if (!modalOpen || token !== previewLoadToken) return;
+    clearPreviewLoad();
+    setPreviewStatus(probeTimedOut ? 'slow' : 'error', node);
+    return;
+  }
+  if (!modalOpen || token !== previewLoadToken) return;
+  clearPreviewLoad();
+  modalFrame.src = node.url;
+  previewLoadTimer = window.setTimeout(() => {
+    previewLoadTimer = 0;
+    if (modalOpen && token === previewLoadToken) setPreviewStatus('slow', node);
+  }, 8000);
 }
 
 function closePreview() {
   if (!modalOpen) return;
+  previewLoadToken += 1;
+  hidePreviewStatus();
   modalOpen = false;
   modal.classList.remove('is-open');
   modal.setAttribute('aria-hidden', 'true');
   modalFrame.src = 'about:blank';
+  setInertBackground(null);
+  // 从预览回到页面：把时间轴型到站镜头接回来，卡片与到站状态保持原样。
+  if (activeNode && activeNodeSource === 'timeline') {
+    showcaseDwell = 0;
+    showcaseNode = activeNode;
+    showcaseView = getShowcaseView(activeNode);
+  }
+  // 焦点回到打开弹窗的控件；若它已不可用，则回到「进入体验」。
+  const opener = lastModalOpener;
+  lastModalOpener = null;
+  const fallback = document.querySelector('#btnPreview');
+  const target = opener && opener !== document.body && isVisibleInLayout(opener)
+    ? opener
+    : (fallback && isVisibleInLayout(fallback) ? fallback : null);
+  if (target) target.focus({ preventScroll: true });
 }
 
 function openInNewTab(node) {
@@ -1208,12 +1460,29 @@ function openInNewTab(node) {
 document.querySelector('#btnPreview').addEventListener('click', () => openPreview(activeNode));
 document.querySelector('#btnNewTab').addEventListener('click', () => openInNewTab(activeNode));
 document.querySelector('#btnResume').addEventListener('click', () => {
+  closeStationCard();
   exitShowcase();
-  for (const k of handled) keys[k] = false;
+  clearDriveInputs();
 });
 document.querySelector('#btnModalNewTab').addEventListener('click', () => openInNewTab(activeNode));
+document.querySelector('#btnModalWide').addEventListener('click', () => openInNewTab(activeNode));
+document.querySelector('#btnPreviewRetry').addEventListener('click', () => {
+  if (activeNode) startPreviewLoad(activeNode);
+});
+document.querySelector('#btnPreviewOpenTab').addEventListener('click', () => openInNewTab(activeNode));
 document.querySelector('#btnModalClose').addEventListener('click', closePreview);
 document.querySelector('#modalBackdrop').addEventListener('click', closePreview);
+modalFrame.addEventListener('load', () => {
+  if (!modalOpen) return;
+  const src = modalFrame.getAttribute('src');
+  if (!src || src === 'about:blank') return;
+  hidePreviewStatus();
+});
+modalFrame.addEventListener('error', () => {
+  if (!modalOpen) return;
+  clearPreviewLoad();
+  setPreviewStatus('error', activeNode);
+});
 
 // ---------- 换车选车卡片（极简：色点 + 名称 + 一句话，无属性条） ----------
 const vehicleCard = document.querySelector('#vehicleCard');
@@ -1227,6 +1496,7 @@ VEHICLES.forEach((v) => {
   btn.type = 'button';
   btn.className = 'vehicle-option';
   btn.dataset.id = v.id;
+  btn.setAttribute('aria-pressed', 'false');
   const dot = document.createElement('span');
   dot.className = 'vehicle-option__dot';
   dot.style.background = v.dot;
@@ -1249,25 +1519,42 @@ function updateVehicleHud() {
   const current = getVehicleSpec(vehicleId);
   vehicleNameEl.textContent = current.name;
   for (const btn of vehicleList.children) {
-    btn.classList.toggle('is-active', btn.dataset.id === vehicleId);
+    const active = btn.dataset.id === vehicleId;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-pressed', String(active));
   }
 }
 
 function openVehiclePicker(fromGarage) {
-  if (modalOpen) return;
+  if (modalOpen || vehiclePickerOpen) return;
+  pickerOpener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   vehiclePickerOpen = true;
   speed = 0;
   for (const k of handled) keys[k] = false;
   vehicleCard.classList.add('is-visible');
+  setInertBackground(vehicleCard);
   vehicleHintEl.textContent = fromGarage
     ? '已停入 GARAGE · 选一辆车，按 W 出发'
     : '按 G 关闭 · 选一辆车直接换';
   updateVehicleHud();
+  const current = vehicleList.querySelector('.vehicle-option.is-active') || vehicleList.querySelector('.vehicle-option');
+  if (current) focusWhenVisible(current, () => vehiclePickerOpen);
 }
 
-function closeVehiclePicker() {
+function closeVehiclePicker(restoreFocus = true) {
+  if (!vehiclePickerOpen) return;
   vehiclePickerOpen = false;
   vehicleCard.classList.remove('is-visible');
+  setInertBackground(null);
+  const opener = pickerOpener;
+  pickerOpener = null;
+  if (restoreFocus) {
+    const fallback = document.querySelector('#btnGarage');
+    const target = opener && opener !== document.body && isVisibleInLayout(opener)
+      ? opener
+      : (fallback && isVisibleInLayout(fallback) ? fallback : null);
+    if (target) target.focus({ preventScroll: true });
+  }
 }
 
 document.querySelector('#btnGarage').addEventListener('click', () => {
@@ -1281,18 +1568,30 @@ document.querySelector('#btnMood').addEventListener('click', () => {
   if (audio.ready) audio.playUi('switch');
 });
 document.querySelector('#btnVehicleResume').addEventListener('click', () => {
+  closeStationCard();
   closeVehiclePicker();
   exitShowcase();
-  for (const k of handled) keys[k] = false;
+  clearDriveInputs();
 });
 updateVehicleHud();
 
 window.addEventListener('keydown', (e) => {
   if (modalOpen) {
     if (e.code === 'Escape') { closePreview(); e.preventDefault(); }
+    else if (e.code === 'Tab') trapFocusIn(modal, e);
     // Iframe 打开时 L 与其余游戏键一并被拦截，不会误切车灯
-    if (e.code === 'KeyL') e.preventDefault();
+    else if (e.code === 'KeyL') e.preventDefault();
     return;
+  }
+  if (vehiclePickerOpen) {
+    if (e.code === 'Escape') {
+      closeVehiclePicker();
+      // 从车库框自动弹出的选车卡：关掉后把镜头还给车；站卡/车库卡打开时按 G 呼出的选车卡则不动它们的镜头。
+      if (showcaseNode === GARAGE_SPOT) exitShowcase();
+      e.preventDefault();
+      return;
+    }
+    if (e.code === 'Tab') { trapFocusIn(vehicleCard, e); return; }
   }
   if (e.code === 'KeyL' && !e.repeat) {
     toggleHeadlights();
@@ -1322,7 +1621,13 @@ window.addEventListener('keydown', (e) => {
     e.preventDefault();
     return;
   }
-  if ((e.code === 'KeyE' || e.code === 'Enter') && activeNode && activeNode.status === 'published') {
+  if (e.code === 'KeyE' && activeNode && activeNode.status === 'published') {
+    openPreview(activeNode);
+    e.preventDefault();
+    return;
+  }
+  // Enter 只作为「页面空白处」的预览快捷键；焦点在按钮上时让按钮自己处理 Enter。
+  if (e.code === 'Enter' && activeNode && activeNode.status === 'published' && !isInteractiveControl(e.target)) {
     openPreview(activeNode);
     e.preventDefault();
   }
@@ -1330,9 +1635,11 @@ window.addEventListener('keydown', (e) => {
 
 // ------------------------------------------------------------
 // 8b. P2-2：多端输入（触摸摇杆 + Gamepad API）
-// 统一汇总到 extInput，updateDriving 里与键盘叠加；A 键打开项目走边沿触发。
+// 触屏与手柄各自记录状态，在 updateDriving 里再与键盘合并；
+// 不再共用一个会被 readGamepad() 每帧清零的对象。
 // ------------------------------------------------------------
-const extInput = { throttle: 0, steer: 0, brake: false };
+const touchInput = { throttle: 0, steer: 0, brake: false };
+const padInput = { throttle: 0, steer: 0, brake: false };
 let padAButtonWasPressed = false;
 
 function readGamepad() {
@@ -1343,19 +1650,19 @@ function readGamepad() {
   let pad = null;
   for (const p of pads) { if (p && p.connected) { pad = p; break; } }
   if (!pad) {
-    extInput.throttle = 0; extInput.steer = 0; extInput.brake = false;
+    padInput.throttle = 0; padInput.steer = 0; padInput.brake = false;
     padAButtonWasPressed = false;
     return;
   }
   const ax = pad.axes;
   const dead = (v) => Math.abs(v) < 0.14 ? 0 : v;
   // 左摇杆水平：转向（右推为负，与 A/D 语义对齐）
-  extInput.steer = -dead(ax[0] || 0);
+  padInput.steer = -dead(ax[0] || 0);
   // 扳机：RT(7) 前进、LT(6) 刹车/倒车；轴按钮按 value 处理
   const rt = pad.buttons[7] ? (pad.buttons[7].value || (pad.buttons[7].pressed ? 1 : 0)) : 0;
   const lt = pad.buttons[6] ? (pad.buttons[6].value || (pad.buttons[6].pressed ? 1 : 0)) : 0;
-  extInput.throttle = clamp(rt - lt + dead(-(ax[1] || 0)), -1, 1);
-  extInput.brake = !!(pad.buttons[1] && pad.buttons[1].pressed); // B 键辅助刹车
+  padInput.throttle = clamp(rt - lt + dead(-(ax[1] || 0)), -1, 1);
+  padInput.brake = !!(pad.buttons[1] && pad.buttons[1].pressed); // B 键辅助刹车
   // A 键（0）边沿触发：打开当前项目
   const a = !!(pad.buttons[0] && pad.buttons[0].pressed);
   if (a && !padAButtonWasPressed && activeNode && activeNode.status === 'published') {
@@ -1371,19 +1678,30 @@ function setupTouchControls() {
   const syncTouchAvailability = () => {
     const active = (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) ||
                    window.innerWidth <= 820;
-    if (active) ui.classList.add('is-active');
-    else ui.classList.remove('is-active');
+    if (active) {
+      ui.classList.add('is-active');
+      ui.removeAttribute('aria-hidden');
+    } else {
+      ui.classList.remove('is-active');
+      ui.setAttribute('aria-hidden', 'true');
+    }
   };
   syncTouchAvailability();
   window.addEventListener('resize', syncTouchAvailability);
 
   const pad = document.querySelector('#touchSteer');
   const knob = document.querySelector('#touchSteerKnob');
+  const updatePadValue = (value) => {
+    pad.setAttribute('aria-valuenow', String(+value.toFixed(2)));
+    pad.setAttribute('aria-valuetext',
+      Math.abs(value) < 0.05 ? '居中' : value > 0 ? `向左 ${Math.round(value * 100)}%` : `向右 ${Math.round(-value * 100)}%`);
+  };
   let steerPointer = null;
   function applySteer(e) {
     const r = pad.getBoundingClientRect();
     const dx = clamp((e.clientX - (r.left + r.width / 2)) / (r.width / 2), -1, 1);
-    extInput.steer = -dx;
+    touchInput.steer = -dx;
+    updatePadValue(touchInput.steer);
     if (knob) knob.style.transform = `translate(${dx * 26}px, 0)`;
   }
   pad.addEventListener('pointerdown', (e) => {
@@ -1397,11 +1715,35 @@ function setupTouchControls() {
   const releaseSteer = (e) => {
     if (steerPointer !== e.pointerId) return;
     steerPointer = null;
-    extInput.steer = 0;
+    touchInput.steer = 0;
+    updatePadValue(0);
     if (knob) knob.style.transform = 'translate(0, 0)';
   };
   pad.addEventListener('pointerup', releaseSteer);
   pad.addEventListener('pointercancel', releaseSteer);
+  pad.addEventListener('lostpointercapture', releaseSteer);
+  // 键盘操作转向盘：按住 ← / → 转向，松开或失焦回中；与 A/D 语义一致（左正右负）。
+  pad.addEventListener('keydown', (e) => {
+    if (e.code !== 'ArrowLeft' && e.code !== 'ArrowRight') return;
+    e.preventDefault();
+    const value = e.code === 'ArrowLeft' ? 1 : -1;
+    touchInput.steer = value;
+    updatePadValue(value);
+    if (knob) knob.style.transform = `translate(${value * -26}px, 0)`;
+  });
+  pad.addEventListener('keyup', (e) => {
+    if (e.code !== 'ArrowLeft' && e.code !== 'ArrowRight') return;
+    e.preventDefault();
+    touchInput.steer = 0;
+    updatePadValue(0);
+    if (knob) knob.style.transform = 'translate(0, 0)';
+  });
+  pad.addEventListener('blur', () => {
+    if (steerPointer !== null) return;
+    touchInput.steer = 0;
+    updatePadValue(0);
+    if (knob) knob.style.transform = 'translate(0, 0)';
+  });
 
   function bindHold(id, on, off) {
     const btn = document.querySelector(id);
@@ -1412,12 +1754,39 @@ function setupTouchControls() {
     btn.addEventListener('pointerup', up);
     btn.addEventListener('pointercancel', up);
     btn.addEventListener('pointerleave', up);
+    btn.addEventListener('lostpointercapture', up);
+    btn.addEventListener('blur', up);
+    // 键盘 / 开关控制：按住 Space 或 Enter 等价于按住该按钮。
+    btn.addEventListener('keydown', (e) => {
+      if (e.code !== 'Space' && e.code !== 'Enter') return;
+      e.preventDefault();
+      if (e.repeat) return;
+      btn.classList.add('is-pressed'); on();
+    });
+    btn.addEventListener('keyup', (e) => {
+      if (e.code !== 'Space' && e.code !== 'Enter') return;
+      e.preventDefault();
+      btn.classList.remove('is-pressed'); off();
+    });
   }
-  bindHold('#touchThrottle', () => { extInput.throttle = 1; }, () => { extInput.throttle = 0; });
-  bindHold('#touchBrake', () => { extInput.brake = true; }, () => { extInput.brake = false; });
+  bindHold('#touchThrottle', () => { touchInput.throttle = 1; }, () => { touchInput.throttle = 0; });
+  bindHold('#touchBrake', () => { touchInput.brake = true; }, () => { touchInput.brake = false; });
   document.querySelector('#touchAction')?.addEventListener('click', () => {
     if (activeNode && activeNode.status === 'published') openPreview(activeNode);
     else if (findActiveGarage(car.position)) openVehiclePicker(true);
+  });
+  // 系统打断手势（切标签、窗口失焦、指针捕获被系统收走）时把所有触屏输入归零，避免油门粘住。
+  function releaseTouchInputs() {
+    steerPointer = null;
+    touchInput.throttle = 0; touchInput.steer = 0; touchInput.brake = false;
+    document.querySelector('#touchThrottle')?.classList.remove('is-pressed');
+    document.querySelector('#touchBrake')?.classList.remove('is-pressed');
+    updatePadValue(0);
+    if (knob) knob.style.transform = 'translate(0, 0)';
+  }
+  window.addEventListener('blur', releaseTouchInputs);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) releaseTouchInputs();
   });
 }
 setupTouchControls();
@@ -1456,11 +1825,12 @@ function updateAchievement(dt) {
 // 8d. P2-2：一键重置（R 键）——车回起点、障碍复位、彩蛋可再次触发
 // ------------------------------------------------------------
 function resetWorld() {
+  closeStationCard();
+  exitShowcase();
   tracks.reset();
   speed = 0;
   heading = 0;
   steerAngle = 0;
-  teleport = null;
   bounceT = -1;
   bodyPitch = 0; bodyPitchVel = 0; bodyRoll = 0; bodyRollVel = 0;
   body.position.y = 0;
@@ -1502,29 +1872,23 @@ const forward = new THREE.Vector3();
 function updateDriving(dt) {
   if (modalOpen) return;
 
-  if (teleport) {
-    teleport.t = Math.min(1, teleport.t + dt / 0.65);
-    const u = teleport.t;
-    const e = u < 0.5 ? 2 * u * u : 1 - Math.pow(-2 * u + 2, 2) / 2;
-    car.position.x = teleport.fromX + (teleport.toX - teleport.fromX) * e;
-    car.position.z = teleport.fromZ + (teleport.toZ - teleport.fromZ) * e;
-    car.rotation.y = heading;
-    applyVehicleTerrainPose(0, true);
-    if (teleport.t >= 1) teleport = null;
-    return;
-  }
-
   readGamepad();
-  let throttle = extInput.throttle;
-  if (keys.KeyW || keys.ArrowUp) throttle += 1;
-  if (keys.KeyS || keys.ArrowDown) throttle -= 1;
-  throttle = clamp(throttle, -1, 1);
-  const steerInput = clamp(
-    extInput.steer + (keys.KeyA || keys.ArrowLeft ? 1 : 0) - (keys.KeyD || keys.ArrowRight ? 1 : 0),
+  const throttle = clamp(
+    touchInput.throttle + padInput.throttle +
+      (keys.KeyW || keys.ArrowUp ? 1 : 0) - (keys.KeyS || keys.ArrowDown ? 1 : 0),
     -1, 1
   );
-  const brakingInput = keys.Space || extInput.brake;
-  if (throttle !== 0 || steerInput !== 0 || brakingInput) exitShowcase();
+  const steerInput = clamp(
+    touchInput.steer + padInput.steer +
+      (keys.KeyA || keys.ArrowLeft ? 1 : 0) - (keys.KeyD || keys.ArrowRight ? 1 : 0),
+    -1, 1
+  );
+  const brakingInput = keys.Space || touchInput.brake || padInput.brake;
+  if (throttle !== 0 || steerInput !== 0 || brakingInput) {
+    // 踩下驾驶输入 = 离开当前到站：时间轴打开的卡片立即收起；驶入型卡片等驶离停车框再收起。
+    if (activeNodeSource === 'timeline') closeStationCard();
+    exitShowcase();
+  }
 
   impactCooldown = Math.max(0, impactCooldown - dt);
 
@@ -1610,7 +1974,7 @@ function updateDriving(dt) {
   for (const pivot of frontPivots) pivot.rotation.y = steerAngle;
   const spinDelta = (speed / spec.wheelRadius) * dt;
   for (const spinner of spinners) spinner.rotation.x += spinDelta;
-  updateDrivingDust(dt, throttle, clamp(Math.abs(speed) / Math.max(1, drive.maxSpeed), 0, 1), effectiveAccel);
+  updateDrivingDust(dt, throttle, clamp(Math.abs(speed) / Math.max(1, drive.maxSpeed), 0, 1), effectiveAccel, brakingInput);
   tracks.sample({
     x: car.position.x, z: car.position.z, heading, speed,
     onGrass: isOnGrass(car.position.x, car.position.z), wheelOffsets: spec.wheelOffsets,

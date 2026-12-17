@@ -1,12 +1,12 @@
 // 极简纯原生 Node 静态服务器（零第三方依赖）
-// 静态根目录固定为 server.mjs 所在目录，保证 URL 与双击 bat 的位置一致
+// 工具位于 tools/，静态根目录始终是仓库根目录
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const ROOT = __dirname;
+const ROOT = path.resolve(__dirname, '..');
 const PORT = 3000;
 const HOST = 'localhost';
 

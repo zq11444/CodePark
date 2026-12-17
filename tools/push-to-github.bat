@@ -1,6 +1,6 @@
 @echo off
 chcp 65001 >nul
-cd /d "D:\CodePark\driving-world"
+cd /d "%~dp0.."
 echo ============================================
 echo  Push CodePark v0.1 to GitHub
 echo  Repo: https://github.com/zq11444/CodePark.git

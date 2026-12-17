@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { SITE_TITLE } from './projects.js';
-import { FontLoader } from './vendor/FontLoader.js';
-import { TextGeometry } from './vendor/TextGeometry.js';
+import { FontLoader } from '../vendor/FontLoader.js';
+import { TextGeometry } from '../vendor/TextGeometry.js';
 
 /* ============================================================
  * statues.js · 开屏 3D 圆润石雕
@@ -16,7 +16,7 @@ const clamp = (v, a, b) => Math.min(Math.max(v, a), b);
 const LETTER_FALL_GRAVITY = 8.5;
 const LETTER_KNOCK_MIN = 0.8;
 
-const FONT_URL = './vendor/helvetiker_bold.typeface.json';
+const FONT_URL = new URL('../vendor/helvetiker_bold.typeface.json', import.meta.url).href;
 const FONT_SIZE = 6.0;     // 原始字体尺寸；最终高度统一由包围盒缩放锁定
 // 场景里的最终尺寸：比小车略高一点、精致协调，厚度不到 1 个单位
 export const LETTER_HEIGHT = 2.2;

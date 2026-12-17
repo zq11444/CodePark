@@ -13,7 +13,7 @@ Forest Pond source scene and contains only low-poly nature assets suitable for i
 ## Source and credits
 
 - Original scene and modeling assets: **Uncle.Ami — Forest Pond**, preserved at
-  [`assets/terrain/forest-pond.blend`](../terrain/forest-pond.blend). The author's readme states:
+  [`resources/terrain/forest-pond.blend`](../../resources/terrain/forest-pond.blend). The author's readme states:
   “Everything is provided as is. Nothing is optimized. Made for learning and practice purposes.”
   No additional license is inferred.
 - Author links: <https://linktr.ee/Uncle.Ami>
@@ -45,11 +45,11 @@ loader groups by prefix (`Pine_`, `Grass_`, `Rock_`, `Branch_`).
 
 ## Regenerating
 
-Open `assets/terrain/forest-pond.blend` in Blender 5.3.1 and run
+Open `resources/terrain/forest-pond.blend` in Blender 5.3.1 and run
 [`tools/extract_forest_kit.py`](../../tools/extract_forest_kit.py) from Blender's Python console
 (or through the live Blender MCP session). The script never saves the source `.blend`; it builds
 temporary normalized meshes, exports the kit, writes the manifest and cleans up after itself.
 
-The runtime loader lives at [`environment-assets.js`](../../environment-assets.js). If
+The runtime loader lives at [`src/environment-assets.js`](../../src/environment-assets.js). If
 `forest-kit.glb` is missing or fails to load, `env.js` keeps its original procedural trees,
 grass and rocks and skips the decorative deadwood scatter.

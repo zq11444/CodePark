@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const src = fs.readFileSync(path.join(__dirname, '..', 'statues.js'), 'utf8');
+const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'statues.js'), 'utf8');
 
 function extractBlock(startIdx) {
   let depth = 0, inStr = null, lineC = false, blockC = false;

@@ -2,7 +2,7 @@
 
 - 原始场景与建模素材：**Uncle.Ami — Forest Pond**（用户提供的 `.blend` 素材）。
 - 原始文件原样保存在 [`forest-pond.blend`](forest-pond.blend)，本项目不修改、不覆盖它。
-- 项目运行时使用的提取资产在 [`assets/environment/`](../environment/)，由
+- 项目运行时使用的提取资产在 [`assets/environment/`](../../assets/environment/)，由
   [`tools/extract_forest_kit.py`](../../tools/extract_forest_kit.py) 从该 `.blend`
   中抽取低面数松树、草、岩石和枯枝并烘焙为顶点色 GLB。
 - 作者说明（见 `.blend` 内置 Read Me）：素材按现状提供、未做优化，仅供学习和练习。

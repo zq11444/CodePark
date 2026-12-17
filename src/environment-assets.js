@@ -3,11 +3,11 @@ import * as THREE from 'three';
 /* ============================================================
  * environment-assets.js · Forest Pond 环境资产包
  * ------------------------------------------------------------
- * 从 assets/terrain/forest-pond.blend 中抽取并烘焙的运行时套件：
+ * 从 resources/terrain/forest-pond.blend 中抽取并烘焙的运行时套件：
  * 3 棵松树、3 种草、4 种岩石、3 种枯枝，统一为单材质顶点色 GLB。
  * 若文件缺失或加载失败，env.js 会自动回退到原有程序化建模。
  * ============================================================ */
-const KIT_URL = './assets/environment/forest-kit.glb';
+const KIT_URL = new URL('../assets/environment/forest-kit.glb', import.meta.url).href;
 let loadedKit = null;
 let loadingPromise = null;
 
@@ -16,7 +16,7 @@ export async function preloadEnvironmentKit(url = KIT_URL) {
   if (!loadingPromise) {
     loadingPromise = (async () => {
       try {
-        const { GLTFLoader } = await import('./vendor/examples/jsm/loaders/GLTFLoader.js');
+        const { GLTFLoader } = await import('../vendor/examples/jsm/loaders/GLTFLoader.js');
         const gltf = await new GLTFLoader().loadAsync(url);
         const groups = { pines: [], grass: [], rocks: [], branches: [] };
         gltf.scene.traverse((object) => {

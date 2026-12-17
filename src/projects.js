@@ -31,7 +31,7 @@ export const TIMELINE_NODES = [
     url: 'https://zengqing.icu/',
     // 放一张 16:10 的博客截图到 assets/blog-preview.png 即可自动显示在 3D 展板上；
     // 文件缺失时展板会兜底画一张明亮清新的模拟博客卡片，不会黑屏。
-    previewImage: './assets/blog-preview.png',
+    previewImage: new URL('../assets/blog-preview.png', import.meta.url).href,
     status: 'published',
     x: 12,
     z: 38,

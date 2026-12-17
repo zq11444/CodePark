@@ -4,7 +4,8 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>CODEPARK · 3D 互动驾驶</title>
-    <link rel="stylesheet" href="./style.css" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%23162528'/%3E%3Crect x='10' y='14' width='44' height='12' rx='3' fill='%23f2e8d4'/%3E%3Crect x='10' y='34' width='28' height='10' rx='2' fill='%23ff6b3d'/%3E%3Ccircle cx='48' cy='42' r='8' fill='%23ffc168'/%3E%3C/svg%3E" />
+    <link rel="stylesheet" href="./src/style.css" />
 
     <!-- 原生 ES Module：通过 importmap 引入固定版本 Three.js，无需打包工具 -->
     <script type="importmap">
@@ -16,14 +17,18 @@
     </script>
   </head>
   <body>
-    <canvas id="scene"></canvas>
+    <main class="sr-only">
+      <h1>CODEPARK · 3D 互动驾驶</h1>
+      <p>一个可以驾驶小车游览的低多边形园区。用顶部时间轴选择一站，或把车开进停车框；到站后可以打开项目。键盘可用 WASD 或方向键驾驶、Space 刹车、L 车灯、T 昼夜、M 声音、G 换车。</p>
+    </main>
+    <canvas id="scene" role="img" aria-label="CODEPARK 3D 园区：低多边形公园里的公路、展板与红色小车"></canvas>
 
     <!-- 顶部时间轴进度条：点击节点可平滑传送到对应停车区 -->
     <nav class="timeline-bar" id="timelineBar" aria-label="时间轴导航"></nav>
 
     <!-- 右上角：车灯开关 + 昼夜氛围 + 静音开关（不影响时间轴） -->
     <div class="top-tools">
-      <button class="light-toggle" id="btnLight" type="button" aria-label="关闭车灯 (L)" aria-pressed="true">
+      <button class="light-toggle" id="btnLight" type="button" aria-label="车灯" aria-pressed="true">
         <span class="light-toggle__icon" aria-hidden="true">
           <svg viewBox="0 0 24 24" focusable="false">
             <path d="M5.7 7h3.1a5 5 0 0 1 0 10H5.7z" />
@@ -33,7 +38,7 @@
         <span class="light-toggle__label">车灯</span>
         <kbd>L</kbd>
       </button>
-      <button class="mood-toggle" id="btnMood" type="button" aria-label="切换昼夜氛围 (T)" aria-pressed="false" data-mood="sunset">
+      <button class="mood-toggle" id="btnMood" type="button" aria-label="昼夜氛围：傍晚 (T)" data-mood="sunset">
         <span class="mood-toggle__icon" aria-hidden="true">
           <svg class="icon-sun" viewBox="0 0 24 24" focusable="false">
             <circle cx="12" cy="12" r="3.5" />
@@ -65,21 +70,27 @@
         <span class="hud__dot"></span>
         CODEPARK <em>TIMELINE</em>
       </div>
-      <div class="hud__row">
+      <div class="hud__row hud__row--keyboard">
         <span class="hud__keys"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></span>
         <span class="hud__label">移动 / 转向</span>
       </div>
-      <div class="hud__row">
+      <div class="hud__row hud__row--keyboard">
         <span class="hud__keys"><kbd>↑</kbd><kbd>↓</kbd><kbd>←</kbd><kbd>→</kbd></span>
         <span class="hud__label">方向键同样可用</span>
       </div>
-      <div class="hud__row">
+      <div class="hud__row hud__row--keyboard">
         <span class="hud__keys"><kbd class="kbd--wide">Space</kbd></span>
         <span class="hud__label">刹车</span>
       </div>
-      <div class="hud__row">
+      <div class="hud__row hud__row--keyboard">
         <span class="hud__keys"><kbd>L</kbd></span>
         <span class="hud__label">车灯开关</span>
+      </div>
+      <div class="hud__row hud__row--touch">
+        <p class="hud__touch">
+          <span>左摇杆转向 · 按住<span class="hud__touch-keep">「油门」出发</span></span>
+          <span>到站后点<span class="hud__touch-keep">「交互」查看项目</span></span>
+        </p>
       </div>
       <div class="hud__row hud__row--garage">
         <button class="hud__garage" id="btnGarage" type="button">换车 <kbd>G</kbd></button>
@@ -89,10 +100,10 @@
 
     <!-- 触屏 / 窄屏虚拟摇杆：左转向 + 右油门刹车 + 交互 -->
     <div class="touch-ui" id="touchUI" aria-hidden="true">
-      <div class="touch-pad" id="touchSteer">
-        <div class="touch-pad__ring"></div>
-        <div class="touch-pad__knob" id="touchSteerKnob"></div>
-        <span class="touch-pad__label">转向</span>
+      <div class="touch-pad" id="touchSteer" role="slider" tabindex="0" aria-label="转向" aria-valuemin="-1" aria-valuemax="1" aria-valuenow="0" aria-valuetext="居中">
+        <div class="touch-pad__ring" aria-hidden="true"></div>
+        <div class="touch-pad__knob" id="touchSteerKnob" aria-hidden="true"></div>
+        <span class="touch-pad__label" aria-hidden="true">转向</span>
       </div>
       <div class="touch-actions">
         <button class="touch-btn touch-btn--go" id="touchThrottle" type="button">油门</button>
@@ -136,7 +147,7 @@
       <h2 class="node-card__title" id="nodeTitle"></h2>
       <p class="node-card__desc" id="nodeDesc"></p>
       <div class="node-card__actions" id="nodeActions">
-        <button class="btn btn--primary" id="btnPreview">进入体验 (E)</button>
+        <button class="btn btn--primary" id="btnPreview">进入体验 <span class="btn__key">(E)</span></button>
         <button class="btn" id="btnNewTab">新标签页打开</button>
         <button class="btn btn--ghost" id="btnResume">继续驾驶</button>
       </div>
@@ -144,7 +155,7 @@
     </section>
 
     <!-- 换车选车卡片：色点 + 名称 + 一句风格描述，无属性条 -->
-    <section class="vehicle-card" id="vehicleCard" aria-live="polite">
+    <section class="vehicle-card" id="vehicleCard" role="dialog" aria-modal="true" aria-label="选择座驾" aria-describedby="vehicleHint">
       <div class="vehicle-card__head">
         <div>
           <div class="vehicle-card__tag">GARAGE · 选择座驾</div>
@@ -152,7 +163,7 @@
         </div>
         <button class="vehicle-card__close" id="btnVehicleResume" type="button" aria-label="继续驾驶">继续驾驶</button>
       </div>
-      <div class="vehicle-card__list" id="vehicleList"></div>
+      <div class="vehicle-card__list" id="vehicleList" role="group" aria-label="座驾"></div>
       <div class="vehicle-card__hint" id="vehicleHint"></div>
     </section>
 
@@ -164,10 +175,25 @@
           <div class="modal__title" id="modalTitle"></div>
           <div class="modal__actions">
             <button class="btn btn--ghost" id="btnModalNewTab">新标签页打开</button>
-            <button class="btn btn--ghost" id="btnModalClose">关闭 (ESC)</button>
+            <button class="btn btn--ghost" id="btnModalClose">关闭</button>
           </div>
         </header>
-        <iframe class="modal__frame" id="modalFrame" title="项目预览"></iframe>
+        <div class="modal__stage">
+          <iframe class="modal__frame" id="modalFrame" title="项目预览"></iframe>
+          <div class="modal__status" id="modalStatus" role="status" aria-live="polite">
+            <p class="modal__status-title" id="modalStatusTitle">正在连接项目…</p>
+            <p class="modal__status-desc" id="modalStatusDesc"></p>
+            <div class="modal__status-actions" id="modalStatusActions" hidden>
+              <button class="btn btn--primary" id="btnPreviewRetry" type="button">重试预览</button>
+              <button class="btn" id="btnPreviewOpenTab" type="button">在新标签页打开</button>
+            </div>
+          </div>
+        </div>
+        <div class="modal__fallback">
+          <p class="modal__fallback-title">这个预览需要更宽的屏幕</p>
+          <p class="modal__fallback-desc">内嵌页面在窄屏会被裁切，请在新标签页中打开完整项目。</p>
+          <button class="btn btn--primary" id="btnModalWide" type="button">在新标签页打开项目</button>
+        </div>
       </div>
     </div>
 
@@ -176,38 +202,57 @@
         <span class="loading__brand" aria-hidden="true">CODEPARK</span>
         <span class="loading__message">正在加载 3D 世界…</span>
         <span class="loading__road" aria-hidden="true"></span>
+        <button class="loading__retry" id="btnLoadingRetry" type="button" hidden>重新加载</button>
+        <span class="loading__help" id="loadingHelp" hidden></span>
       </div>
     </div>
+    <noscript>
+      <style>.loading { display: none !important; }</style>
+      <div class="noscript">
+        <strong>CODEPARK 需要启用 JavaScript</strong>
+        <span>请启用后重新加载页面，3D 世界才能启动。</span>
+      </div>
+    </noscript>
 
     <script>
-      // 加载兜底：超时或模块报错时给出可操作的提示，不再无限转圈
+      // 加载兜底：超时或模块报错时给出访客能执行的动作（重试），不再要求访客去运行本地脚本
       (function () {
         var loading = document.getElementById('loading');
         var loadingMessage = loading ? loading.querySelector('.loading__message') : null;
+        var retryBtn = document.getElementById('btnLoadingRetry');
+        var helpEl = document.getElementById('loadingHelp');
+        var isLocal = location.protocol === 'file:' || location.hostname === 'localhost' ||
+          location.hostname === '127.0.0.1' || location.hostname === '[::1]';
         var failed = false;
         function fail(msg) {
-          if (failed || !loading) return;
+          if (failed || !loading || loading.classList.contains('is-hidden')) return;
           failed = true;
           if (loadingMessage) loadingMessage.textContent = msg;
           else loading.textContent = msg;
           loading.classList.add('is-error');
+          if (retryBtn) retryBtn.hidden = false;
+          if (helpEl && isLocal) {
+            helpEl.textContent = '本地预览提示：请确认已通过 tools/server.mjs 启动，并检查 vendor/three.module.js 是否存在。';
+            helpEl.hidden = false;
+          }
         }
+        if (retryBtn) retryBtn.addEventListener('click', function () { location.reload(); });
         window.addEventListener('error', function (e) {
           if (e.target && e.target.tagName === 'SCRIPT') {
-            fail('加载失败：请双击「双击启动网页.bat」，再访问 http://localhost:3000/index.html');
+            fail('3D 世界没有加载成功。请检查网络连接后重试。');
           }
         }, true);
         window.addEventListener('unhandledrejection', function () {
-          fail('模块加载失败：请确认 vendor/three.module.js 存在，并通过本地服务器打开');
+          fail('3D 世界没能启动。请重新加载，或换用支持 WebGL 的最新版浏览器。');
         });
         setTimeout(function () {
           if (loading && !loading.classList.contains('is-hidden')) {
-            fail('加载超时：请双击「双击启动网页.bat」用本地服务器打开，不要直接双击 HTML 文件');
+            fail('加载时间比预期更长。请检查网络连接后重试。');
           }
         }, 8000);
       })();
     </script>
 
-    <script type="module" src="./main.js"></script>
+    <script type="module" src="./src/main.js"></script>
   </body>
 </html>

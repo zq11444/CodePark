@@ -18,7 +18,7 @@ echo  URL: !URL!
 echo  The server runs in a minimized window. Close that window to stop it.
 echo.
 
-start "CODEPARK Server" /min "%NODE_EXE%" server.mjs
+start "CODEPARK Server" /min "%NODE_EXE%" "%~dp0tools\server.mjs"
 
 rem Wait for the server to respond before opening the browser
 set /a TRIES=0
