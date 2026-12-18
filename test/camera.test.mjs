@@ -8,7 +8,7 @@ function check(name, condition) {
 
 let camera;
 try {
-  camera = await import('../camera.js');
+  camera = await import('../src/camera.js');
 } catch {
   camera = null;
 }

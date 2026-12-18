@@ -489,14 +489,6 @@ export function findActiveShowcase(carPosition, nodes = TIMELINE_NODES) {
   return null;
 }
 
-export function getTeleportTarget(node) {
-  return {
-    x: node.x,
-    z: node.z - PARK_HALF_D - 1.8,
-    heading: 0
-  };
-}
-
 // 偏低、偏斜侧的近景展示视角：画面中心略高于展板中心，使展板居中偏下，避开顶部导航
 export function getShowcaseView(node) {
   return {

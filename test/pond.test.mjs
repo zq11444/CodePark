@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const modulePath = path.join(__dirname, '..', 'pond.js');
+const modulePath = path.join(__dirname, '..', 'src', 'pond.js');
 globalThis.__THREE = THREE;
 let api = null;
 if (fs.existsSync(modulePath)) {
@@ -128,7 +128,7 @@ if (!api) {
   check(names[14], shader.uniforms.uTime && shader.uniforms.uTime.value === 4.5 &&
     /vPondLocal/.test(shader.vertexShader) && /sin\(/.test(shader.fragmentShader));
 
-  const envSource = fs.readFileSync(path.join(__dirname, '..', 'env.js'), 'utf8');
+  const envSource = fs.readFileSync(path.join(__dirname, '..', 'src', 'env.js'), 'utf8');
   const exclusionMatch = /export function isInExcludedArea\([^)]*\) \{[\s\S]*?\n\}/.exec(envSource);
   let isInExcludedArea = null;
   try {

@@ -1,6 +1,6 @@
 """Extract the runtime Forest Pond environment kit from the demo .blend.
 
-Run inside Blender (GUI or MCP) with assets/terrain/forest-pond.blend open:
+Run inside Blender (GUI or MCP) with resources/terrain/forest-pond.blend open:
 
     exec(compile(open("D:/Github/CodePark/tools/extract_forest_kit.py", encoding="utf-8").read(),
                  "extract_forest_kit.py", "exec"))
@@ -186,7 +186,7 @@ print('@@EXPORT', result, kit_path, kit_path.stat().st_size)
 manifest = {
     'name': 'forest-kit',
     'description': 'Runtime env kit extracted from the Forest Pond source scene',
-    'sourceBlend': 'assets/terrain/forest-pond.blend',
+    'sourceBlend': 'resources/terrain/forest-pond.blend',
     'sourceAuthor': 'Uncle.Ami (Forest Pond); HDRI not used',
     'licenseNote': 'Original source did not state an additional license; reuse is by project owner request for local experimentation.',
     'material': 'CP_VertexColor: one PBR material, per-face colors baked into COLOR_0',

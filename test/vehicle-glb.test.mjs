@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.join(__dirname, '..');
-const read = (name) => fs.readFileSync(path.join(root, name), 'utf8');
+const read = (name) => fs.readFileSync(path.join(root, 'src', name), 'utf8');
 let pass = 0;
 let fail = 0;
 const lines = [];
@@ -42,7 +42,7 @@ check('r160 GLTFLoader and BufferGeometryUtils are vendored',
   fs.existsSync(path.join(root, 'vendor', 'examples', 'jsm', 'loaders', 'GLTFLoader.js')) &&
   fs.existsSync(path.join(root, 'vendor', 'examples', 'jsm', 'utils', 'BufferGeometryUtils.js')));
 
-const vehicles = await import('../vehicles.js');
+const vehicles = await import('../src/vehicles.js');
 check('vehicles.js exports preloadVehicles', typeof vehicles.preloadVehicles === 'function');
 const vehicleSrc = read('vehicles.js');
 const mainSrc = read('main.js');

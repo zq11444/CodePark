@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const read = (name) => fs.readFileSync(path.join(__dirname, '..', name), 'utf8');
+const read = (name) => fs.readFileSync(path.join(__dirname, '..', 'src', name), 'utf8');
 const files = {
   main: read('main.js'),
   env: read('env.js'),

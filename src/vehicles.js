@@ -110,8 +110,9 @@ let redSUVTemplate = null;
 
 export async function preloadVehicles() {
   if (redSUVTemplate) return true;
-  const { GLTFLoader } = await import('./vendor/examples/jsm/loaders/GLTFLoader.js');
-  const gltf = await new GLTFLoader().loadAsync('./assets/vehicles/car_red_suv.glb');
+  const { GLTFLoader } = await import('../vendor/examples/jsm/loaders/GLTFLoader.js');
+  const vehicleUrl = new URL('../assets/vehicles/car_red_suv.glb', import.meta.url).href;
+  const gltf = await new GLTFLoader().loadAsync(vehicleUrl);
   const template = gltf.scene.getObjectByName('Car_Root');
   if (!template) throw new Error('car_red_suv.glb is missing Car_Root');
   const required = ['Car_Body', 'Wheel_FL', 'Wheel_FR', 'Wheel_RL', 'Wheel_RR',

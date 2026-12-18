@@ -18,27 +18,15 @@
     body { padding: 42px clamp(20px, 6vw, 72px) 56px; }
     .wrap { max-width: 940px; margin: 0 auto; }
 
-    .eyebrow {
-      display: inline-flex; align-items: center; gap: 8px;
-      font-size: 12px; font-weight: 800; letter-spacing: .14em;
-      color: #d2694c; text-transform: uppercase;
-      padding: 7px 13px; border-radius: 999px;
-      background: rgba(255,255,255,.62);
-      border: 1px solid rgba(210,105,76,.18);
-      backdrop-filter: blur(10px);
-    }
-    .eyebrow i { width: 7px; height: 7px; border-radius: 50%; background: #d2694c; }
-
     h1 {
       font-size: clamp(30px, 4.6vw, 56px);
       line-height: 1.14; letter-spacing: -.02em;
       margin: 22px 0 14px;
     }
     h1 span {
-      background: linear-gradient(100deg, #e8684a, #f0a35e 55%, #4a9fd8);
-      -webkit-background-clip: text; background-clip: text; color: transparent;
+      color: #a1402a;
     }
-    .lead { font-size: 16px; line-height: 1.85; color: #5a6b76; max-width: 660px; margin: 0 0 34px; }
+    .lead { font-size: 16px; line-height: 1.85; color: #4b5a64; max-width: 660px; margin: 0 0 34px; }
 
     .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; }
     .card {
@@ -50,29 +38,28 @@
       transition: transform .25s ease, box-shadow .25s ease;
     }
     .card:hover { transform: translateY(-4px); box-shadow: 0 20px 46px rgba(43,74,92,.14); }
-    .card .num { font-size: 12px; font-weight: 800; color: #9aa9b2; letter-spacing: .1em; }
-    .card h3 { margin: 10px 0 8px; font-size: 18px; }
-    .card p { margin: 0; font-size: 13px; line-height: 1.75; color: #6a7b86; }
+    .card .num { font-size: 12px; font-weight: 800; color: #55656f; letter-spacing: .1em; }
+    .card h2 { margin: 10px 0 8px; font-size: 18px; }
+    .card p { margin: 0; font-size: 13px; line-height: 1.75; color: #4b5b66; }
     .tag {
       display: inline-block; margin-top: 14px; font-size: 11px; font-weight: 700;
-      padding: 4px 10px; border-radius: 999px; color: #3e7f6a; background: #e4f4ec;
+      padding: 4px 10px; border-radius: 999px; color: #255c4b; background: #e4f4ec;
     }
 
     .note {
       margin-top: 30px; padding: 18px 20px; border-radius: 16px;
       background: rgba(255,255,255,.6); border: 1px dashed rgba(36,52,63,.18);
-      font-size: 13px; line-height: 1.8; color: #60727e;
+      font-size: 13px; line-height: 1.8; color: #4b5a64;
     }
     .note code {
       font-family: ui-monospace, Consolas, monospace; font-size: 12px;
       background: rgba(36,52,63,.07); padding: 2px 6px; border-radius: 5px;
     }
-    .date { margin-top: 26px; font-size: 12px; color: #8998a2; letter-spacing: .08em; }
+    .date { margin-top: 26px; font-size: 12px; color: #55656f; letter-spacing: .08em; }
   </style>
 </head>
 <body>
   <div class="wrap">
-    <div class="eyebrow"><i></i> CODEPARK · PROJECT 01</div>
     <h1>我的第一个<br /><span>HTML 项目</span></h1>
     <p class="lead">
       这是一块用来测试「时间轴公路」弹窗预览的示例页面。纯 HTML + CSS 写成，
@@ -82,19 +69,19 @@
     <div class="grid">
       <div class="card">
         <div class="num">01 / STRUCTURE</div>
-        <h3>原生结构</h3>
+        <h2>原生结构</h2>
         <p>语义化标签与清晰层级，不依赖框架，打开即用。</p>
         <span class="tag">HTML5</span>
       </div>
       <div class="card">
         <div class="num">02 / STYLE</div>
-        <h3>柔和视觉</h3>
+        <h2>柔和视觉</h2>
         <p>渐变背景与毛玻璃卡片，保留轻盈的玩具沙盘气质。</p>
         <span class="tag">CSS3</span>
       </div>
       <div class="card">
         <div class="num">03 / FUTURE</div>
-        <h3>继续延伸</h3>
+        <h2>继续延伸</h2>
         <p>后面的里程碑还空着，等你把新作品放进来。</p>
         <span class="tag">More soon</span>
       </div>

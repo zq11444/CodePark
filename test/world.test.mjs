@@ -1,14 +1,15 @@
 // 世界几何运行时测试：用真实 Three.js 验证字体资源、矢量挤出、公路平滑性与停车框避让。
 import * as THREE from '../vendor/three.module.js';
-import { TIMELINE_NODES, SITE_TITLE } from '../projects.js';
-import { VEHICLES, getVehicleSpec, buildVehicle, collisionFromSpec } from '../vehicles.js';
-import { baseTerrainHeight, createTerrainField } from '../terrain.js';
+import { TIMELINE_NODES, SITE_TITLE } from '../src/projects.js';
+import { VEHICLES, getVehicleSpec, buildVehicle, collisionFromSpec } from '../src/vehicles.js';
+import { baseTerrainHeight, createTerrainField } from '../src/terrain.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const read = (name) => fs.readFileSync(path.join(__dirname, '..', name), 'utf8');
+const readSource = (name) => fs.readFileSync(path.join(__dirname, '..', 'src', name), 'utf8');
 globalThis.__THREE = THREE;
 
 let pass = 0, fail = 0;
@@ -19,9 +20,10 @@ const check = (name, cond) => {
 };
 
 // ---------- 1. 矢量兜底字形：真实 ExtrudeGeometry ----------
-const statueSrc = read('statues.js');
+const statueSrc = readSource('statues.js');
+const statueModuleUrl = JSON.stringify(new URL('../src/statues.js', import.meta.url).href);
 (0, eval)('const THREE = globalThis.__THREE;\n' +
-  statueSrc.replace(/^import .*$/gm, '').replace(/^export /gm, '') +
+  statueSrc.replace(/^import .*$/gm, '').replaceAll('import.meta.url', statueModuleUrl).replace(/^export /gm, '') +
   '\nglobalThis.__glyphShapes = glyphShapes;');
 
 for (const ch of 'ABCDEFGHIJKLMNOPQRSTUVWXYZ') {
@@ -83,8 +85,8 @@ for (const ch of 'CODEPARK') {
 }
 
 // ---------- 3. 公路控制点与平滑采样 ----------
-const envSrc = read('env.js');
-const pondSrc = read('pond.js');
+const envSrc = readSource('env.js');
+const pondSrc = readSource('pond.js');
 (0, eval)('const THREE = globalThis.__THREE;\n' +
   'const stylizeMaterial = (material) => material; const getWindTime = () => 0;\n' +
   pondSrc.replace(/^import .*$/gm, '').replace(/^export /gm, '') +
@@ -169,7 +171,7 @@ check('terrain heightfield is deterministic, non-flat, and flattens pads, roads 
   riverProbe.heightAt(0, 0) < -0.25);
 
 // ---------- 4. 展板屏幕朝向与材质（静态源码校验） ----------
-const showSrc = read('showcase.js');
+const showSrc = readSource('showcase.js');
 check('screen uses MeshBasicMaterial', /new THREE\.MeshBasicMaterial\(\{[\s\S]{0,240}map: makeScreenTexture/.test(showSrc));
 check('screen is tone-mapped off (always bright)', /toneMapped: false/.test(showSrc));
 check('screen has no counter-rotating Y flip',
@@ -189,7 +191,7 @@ check('no per-post circle collision remains on showcases',
   !/registerStaticPedestal/.test(boardSrc));
 check('both published and coming-soon boards get the static AABB',
   /published \? 'showcase' : 'showcase_soon'/.test(showSrc));
-const mainSrc = read('main.js');
+const mainSrc = readSource('main.js');
 check('main.js injects and resolves static board AABBs',
   /registerStaticPedestal, registerStaticBox, makeContactShadow/.test(mainSrc) &&
   /resolveCarStaticBoxes\(\);/.test(mainSrc) && /resolveBlockStaticBoxes\(\);/.test(mainSrc));
@@ -610,7 +612,7 @@ check('main consumes weight transfer and clears fixed tracks on every discontinu
   /getWeightTransferRoll\(steerAngle, speed, drive\)/.test(mainSrc) &&
   /createTrackPool\(scene\)/.test(mainSrc) &&
   /tracks\.sample\(/.test(mainSrc) && /tracks\.update\(dt\)/.test(mainSrc) &&
-  [...mainSrc.matchAll(/tracks\.reset\(\);/g)].length >= 3);
+  [...mainSrc.matchAll(/tracks\.reset\(\);/g)].length >= 2);
 
 check('sun bias=-0.0001 and normalBias cut to 0.002',
   /sun\.shadow\.bias = -0\.0001;/.test(mainSrc) &&
@@ -728,7 +730,7 @@ check('switch bounce animates bodyGroup only while terrain pose drives the car r
   /applyVehicleTerrainPose\(dt, false\)/.test(mainSrc));
 
 // ---------- 12. P2-1：GPU 草海风摆 + 风格化尘土粒子池 ----------
-const stylizeSrc = read('stylize.js');
+const stylizeSrc = readSource('stylize.js');
 check('stylizeMaterial exposes an optional wind variant with one shared uTime',
   /export function stylizeMaterial\(material, options = \{\}\)/.test(stylizeSrc) &&
   /uTime: \{ value: 0 \}/.test(stylizeSrc) &&
@@ -831,7 +833,7 @@ check('eight faint curved wind arcs reuse the shared wind clock in one draw call
   /const t = getWindTime\(\);/.test(envSrc) &&
   /buildWindLines\(\);/.test(envSrc));
 
-const particleSrc = read('particles.js');
+const particleSrc = readSource('particles.js');
 check('dust uses a stylized low-poly instanced mesh, never bare Points',
   /export const DUST_CAPACITY = 72;/.test(particleSrc) &&
   /new THREE\.DodecahedronGeometry\(1, 0\)/.test(particleSrc) &&
@@ -872,15 +874,15 @@ check('main.js wires wind clock, driving dust, stone landing and one-pass update
   /dust\.update\(dt\)/.test(mainSrc));
 
 // ---------- 13. P2-2：昼夜氛围 + 多端输入 + 探索彩蛋 ----------
-const vehiclesSrc = read('vehicles.js');
+const vehiclesSrc = readSource('vehicles.js');
 const indexHtml = read('index.html');
-const styleCss = read('style.css');
+const styleCss = readSource('style.css');
 check('branding is CODEPARK across title, HUD and achievement toast',
   /<title>CODEPARK · 3D 互动驾驶<\/title>/.test(indexHtml) &&
   /CODEPARK <em>TIMELINE<\/em>/.test(indexHtml) &&
   /起点 CODEPARK 石雕已全部击倒/.test(mainSrc) &&
   !/DRIVE LAND|DRIVELAND/.test(
-    indexHtml + mainSrc + read('projects.js') + read('projects/demo.html') + read('server.mjs')
+    indexHtml + mainSrc + readSource('projects.js') + read('projects/demo.html') + read('tools/server.mjs')
   ));
 check('three moods configure the refined warm key and higher sunset sun angle',
   /export const MOODS = \{/.test(stylizeSrc) &&
@@ -1012,8 +1014,89 @@ check('gamepad reads left stick, triggers and A-to-open with edge detection',
   /nav\.getGamepads\(\)/.test(mainSrc) &&
   /pad\.buttons\[7\]/.test(mainSrc) && /pad\.buttons\[6\]/.test(mainSrc) &&
   /padAButtonWasPressed/.test(mainSrc) &&
-  /extInput\.steer/.test(mainSrc) && /extInput\.throttle/.test(mainSrc) &&
-  /extInput\.brake/.test(mainSrc));
+  /padInput\.steer/.test(mainSrc) && /padInput\.throttle/.test(mainSrc) &&
+  /padInput\.brake/.test(mainSrc));
+check('touch input is independent from gamepad polling',
+  /const touchInput = \{ throttle: 0, steer: 0, brake: false \}/.test(mainSrc) &&
+  /const padInput = \{ throttle: 0, steer: 0, brake: false \}/.test(mainSrc) &&
+  /touchInput\.throttle \+ padInput\.throttle/.test(mainSrc) &&
+  /touchInput\.steer \+ padInput\.steer/.test(mainSrc) &&
+  /keys\.Space \|\| touchInput\.brake \|\| padInput\.brake/.test(mainSrc));
+check('touch context swaps keyboard tutorial for touch hints',
+  /hud__row--keyboard/.test(indexHtml) && /hud__row--touch/.test(indexHtml) &&
+  /\.hud__row--keyboard \{\s*display: none;/.test(styleCss) &&
+  /\.hud__garage \{\s*min-height: 44px;/.test(styleCss));
+check('narrow screens hand previews to a new tab instead of a clipped iframe',
+  /window\.matchMedia\('\(max-width: 640px\)'\)\.matches/.test(mainSrc) &&
+  /openInNewTab\(node\);\s*return;/.test(mainSrc) &&
+  /btnModalWide/.test(mainSrc) && /btnModalWide/.test(indexHtml) &&
+  /modal__fallback \{\s*display: flex;/.test(styleCss));
+check('timeline click shows the station card and camera without moving the car',
+  /btn\.addEventListener\('click', \(\) => selectStation\(node\)\)/.test(mainSrc) &&
+  !/getTeleportTarget/.test(mainSrc) && !/\bteleport\b/.test(mainSrc) &&
+  /activeNodeSource = 'timeline'/.test(mainSrc) &&
+  /showcaseNode = node;/.test(mainSrc) &&
+  /btn\.setAttribute\('aria-current', 'location'\)/.test(mainSrc));
+check('station cards open on box entry and close on driving away',
+  /const enteredBox = found && found !== lastBoxNode;/.test(mainSrc) &&
+  /activeNodeSource = 'box'/.test(mainSrc) &&
+  /if \(activeNodeSource === 'box' && activeNode !== found\)/.test(mainSrc));
+check('continue driving closes the station card and restores free driving',
+  /#btnResume'\)\.addEventListener\('click', \(\) => \{\s*closeStationCard\(\);\s*exitShowcase\(\);\s*clearDriveInputs\(\);/.test(mainSrc) &&
+  /if \(activeNodeSource === 'timeline'\) closeStationCard\(\);/.test(mainSrc) &&
+  /activeNodeSource !== 'timeline' && found === null/.test(mainSrc));
+check('load failures offer an in-page retry instead of local launch instructions',
+  /id="btnLoadingRetry"/.test(indexHtml) && /id="loadingHelp"/.test(indexHtml) &&
+  /location\.reload\(\)/.test(indexHtml) && !/双击启动网页\.bat/.test(indexHtml) &&
+  /\.loading__retry \{/.test(styleCss));
+check('preview modal handles connecting, offline, slow and failed loads',
+  /id="modalStatus"/.test(indexHtml) && /id="btnPreviewRetry"/.test(indexHtml) &&
+  /id="btnPreviewOpenTab"/.test(indexHtml) &&
+  /function setPreviewStatus\(state, node\)/.test(mainSrc) &&
+  /async function startPreviewLoad\(node\)/.test(mainSrc) &&
+  /navigator\.onLine === false/.test(mainSrc) &&
+  /modalFrame\.addEventListener\('load'/.test(mainSrc) &&
+  /\.modal__status\[hidden\]/.test(styleCss));
+check('interrupted touch gestures release steering and throttle safely',
+  /lostpointercapture/.test(mainSrc) && /visibilitychange/.test(mainSrc) &&
+  /function releaseTouchInputs\(\)/.test(mainSrc) &&
+  /window\.addEventListener\('blur', releaseTouchInputs\)/.test(mainSrc) &&
+  /document\.querySelector\('#touchThrottle'\)\?\.classList\.remove\('is-pressed'\)/.test(mainSrc));
+check('touch action names its context and disables when nothing is actionable',
+  /function syncTouchAction\(\)/.test(mainSrc) &&
+  /canPreview \? '查看项目' : canGarage \? '打开车库' : '交互'/.test(mainSrc) &&
+  /btn\.disabled !== disabled/.test(mainSrc) &&
+  /overflow-wrap: anywhere/.test(styleCss));
+check('driving keys yield Space to focused buttons and Enter does not hijack them',
+  /function shouldYieldDrivingKey\(e\)/.test(mainSrc) &&
+  /e\.code === 'Space' && !!target\.closest\('button, a, \[role="button"\]'\)/.test(mainSrc) &&
+  /e\.code === 'Enter' && activeNode && activeNode\.status === 'published' && !isInteractiveControl\(e\.target\)/.test(mainSrc) &&
+  /target\.closest\('input, select, textarea, \[contenteditable\], \[role="slider"\]'\)/.test(mainSrc));
+check('preview modal and garage picker own focus and mark the background inert',
+  /function setInertBackground\(keep\)/.test(mainSrc) &&
+  /function trapFocusIn\(container, e\)/.test(mainSrc) &&
+  /setInertBackground\(modal\);/.test(mainSrc) &&
+  /setInertBackground\(vehicleCard\);/.test(mainSrc) &&
+  /e\.code === 'Tab'\) trapFocusIn\(modal, e\)/.test(mainSrc) &&
+  /e\.code === 'Escape'\) \{\s*closeVehiclePicker\(\);\s*\/\/[^\n]*\n\s*if \(showcaseNode === GARAGE_SPOT\) exitShowcase\(\);/.test(mainSrc) &&
+  /lastModalOpener/.test(mainSrc) && /pickerOpener/.test(mainSrc));
+check('touch UI exposes semantics and keyboard control when active',
+  /ui\.removeAttribute\('aria-hidden'\)/.test(mainSrc) &&
+  /ui\.setAttribute\('aria-hidden', 'true'\)/.test(mainSrc) &&
+  /role="slider" tabindex="0" aria-label="转向"/.test(indexHtml) &&
+  /btn\.addEventListener\('keydown', \(e\) => \{/.test(mainSrc) &&
+  /updatePadValue/.test(mainSrc));
+check('toggles expose stable names and vehicle selection exposes aria-pressed',
+  /btn\.setAttribute\('aria-label', `昼夜氛围：\$\{MOODS\[mood\]\.label\} \(T\)`\)/.test(mainSrc) &&
+  !/aria-pressed="false" data-mood/.test(indexHtml) &&
+  /btn\.setAttribute\('aria-pressed', String\(active\)\)/.test(mainSrc) &&
+  /role="dialog" aria-modal="true" aria-label="选择座驾"/.test(indexHtml) &&
+  /id="btnModalClose">关闭</.test(indexHtml));
+check('page has sr-only heading and main, labelled canvas and accessible focus ring tokens',
+  /<main class="sr-only">/.test(indexHtml) && /<h1>CODEPARK · 3D 互动驾驶<\/h1>/.test(indexHtml) &&
+  /<canvas id="scene" role="img" aria-label=/.test(indexHtml) &&
+  /outline: 2px solid var\(--ink\);/.test(styleCss) &&
+  /outline-color: var\(--amber\);/.test(styleCss) && /\.sr-only \{/.test(styleCss));
 check('touch stick and brake/interact buttons auto-appear on coarse pointers',
   /pointer: coarse/.test(styleCss) &&
   /id="touchSteer"/.test(indexHtml) && /id="touchThrottle"/.test(indexHtml) &&

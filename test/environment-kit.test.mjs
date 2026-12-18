@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const read = (name) => fs.readFileSync(path.join(root, name), 'utf8');
+const read = (name) => fs.readFileSync(path.join(root, 'src', name), 'utf8');
 let pass = 0;
 let fail = 0;
 const lines = [];
@@ -96,7 +96,7 @@ if (glb) {
 }
 
 check('manifest records source provenance and asset metadata',
-  !!manifest && manifest.sourceBlend === 'assets/terrain/forest-pond.blend' &&
+  !!manifest && manifest.sourceBlend === 'resources/terrain/forest-pond.blend' &&
   /Uncle\.Ami/.test(manifest.sourceAuthor) && manifest.assets?.Pine_A?.sourceObjects?.includes('Pine1.001') &&
   manifest.assets?.Grass_A?.sourceObjects?.includes('Grass.B1') &&
   manifest.assets?.Rock_D?.sourceObjects?.includes('rock.009') &&

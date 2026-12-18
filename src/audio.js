@@ -89,7 +89,7 @@ export function createAudio() {
   function updateToggle() {
     if (!toggleBtn) return;
     toggleBtn.classList.toggle('is-muted', muted);
-    toggleBtn.setAttribute('aria-label', muted ? '取消静音 (M)' : '静音 (M)');
+    toggleBtn.setAttribute('aria-label', '静音 (M)');
     toggleBtn.setAttribute('aria-pressed', muted ? 'true' : 'false');
     const label = toggleBtn.querySelector('.sound-toggle__label');
     if (label) label.textContent = muted ? '静音' : '声音';
