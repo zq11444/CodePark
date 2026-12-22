@@ -1,8 +1,8 @@
 export const CAMERA_PRESETS = Object.freeze({
   driving: Object.freeze({
     fov: 40,
-    offset: Object.freeze([0, 6.8, -16.5]),
-    lookHeight: 1.35,
+    offset: Object.freeze([0, 5.65, -16.5]),
+    lookHeight: 3.35,
     speedFovBoost: 4
   })
 });

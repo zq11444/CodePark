@@ -256,3 +256,19 @@ export function createTerrainField({
 
   return { heightAt, normalAt, roadInfoAt, roads: roadList, pads: padList };
 }
+
+// Match the actual triangle split (a,c,b / b,c,d), including steep river banks.
+export function terrainMeshSampler(geometry, size) {
+  const pos = geometry.attributes.position;
+  const row = Math.sqrt(pos.count);
+  const step = (row - 1) / size;
+  return (x, z) => {
+    const u = (x + size / 2) * step, v = (z + size / 2) * step;
+    const i = Math.min(row - 2, Math.floor(u)), j = Math.min(row - 2, Math.floor(v));
+    const s = u - i, t = v - j, a = j * row + i;
+    const b = pos.getY(a + 1), c = pos.getY(a + row);
+    return s + t <= 1
+      ? pos.getY(a) * (1 - s - t) + b * s + c * t
+      : pos.getY(a + row + 1) * (s + t - 1) + b * (1 - t) + c * (1 - s);
+  };
+}
