@@ -3,7 +3,7 @@ import { TIMELINE_NODES } from './projects.js';
 import {
   GROUND_SIZE, LIMIT, buildEnvironment, makeContactShadow, makeStaticContactShadow,
   makeCarContactShadow, makeWheelContactShadows, updateTrees, syncObstacleInstances,
-  isInParkingZone, applySkyMood, setStreetlightMood, getStreetlightHeads,
+  isInParkingZone, applySkyMood, streetlightLens, setStreetlightMood, getStreetlightHeads,
   getTerrainHeightAt, getRoadInfoAt
 } from './env.js';
 import {
@@ -17,13 +17,15 @@ import {
 } from './showcase.js';
 import { VEHICLES, getVehicleSpec, buildVehicle, preloadVehicles, collisionFromSpec, getWeightTransferRoll } from './vehicles.js';
 import {
-  stylizeScene, updateStylize, setStylizeMood, MOODS, updateNightLighting
+  stylizeScene, updateStylize, setStylizeMood, MOODS, updateNightLighting, changeAtmosphere, updateAtmosphere
 } from './stylize.js';
 import { createPostProcessor, ENABLE_POSTPROCESS } from './postprocess.js';
 import { audio } from './audio.js';
 import { createDustPool } from './particles.js';
 import { createTrackPool } from './tracks.js';
 import { CAMERA_PRESETS, getCameraFovTarget, dampCameraFov } from './camera.js';
+import { preloadOrchard, updateTreeFocus } from './orchard.js';
+import { preloadMeadow, updateMeadow } from './meadow.js';
 import { preloadEnvironmentKit } from './environment-assets.js';
 
 const ACTIVE_CAMERA_PRESET = CAMERA_PRESETS.driving;
@@ -151,7 +153,9 @@ const worldCtx = {
   scene, renderer, obstacles, trees, lampPosts,
   registerStaticPedestal, registerStaticBox, makeContactShadow, makeStaticContactShadow, syncObstacleBox
 };
+const vegetationReady = Promise.all([preloadMeadow(), preloadOrchard()]);
 await preloadEnvironmentKit();
+await vegetationReady;
 buildEnvironment(worldCtx);
 buildSiteTitleSculpture(worldCtx);
 buildShowcases(worldCtx);
@@ -427,20 +431,21 @@ const headWorldR = new THREE.Vector3();
 const headDirWorld = new THREE.Vector3();
 function applyMood(mood) {
   if (!MOODS[mood]) return;
+  const immediate = currentMood === mood || reduceMotionQuery?.matches;
   currentMood = mood;
+  const ctx = { sun, sunOffset: SUN_OFFSET, ambientLight, hemiLight,
+    scene, renderer, lens: streetlightLens(), applySky: applySkyMood };
+  changeAtmosphere(ctx, () => {
+    setStylizeMood(mood, ctx);
+    setStreetlightMood(mood);
+    updateNightLighting({
+      lamps: getStreetlightHeads().map(p => ({
+        x: p.x, y: p.y, z: p.z, w: MOODS[mood].lamp
+      }))
+    });
+  }, immediate);
   const night = mood === 'night';
-  setStylizeMood(mood, {
-    sun, sunOffset: SUN_OFFSET, ambientLight, hemiLight,
-    scene, renderer, applySky: applySkyMood
-  });
   setShowcaseNightGlow(night);
-  setStreetlightMood(mood);
-  // uLamps 用悬挑出去的灯头世界坐标，w 由该档位的灯亮度驱动。
-  updateNightLighting({
-    lamps: getStreetlightHeads().map((p) => ({
-      x: p.x, y: p.y, z: p.z, w: MOODS[mood].lamp
-    }))
-  });
   applyVehicleLights();
   const btn = document.querySelector('#btnMood');
   if (btn) {
@@ -1997,10 +2002,13 @@ function animate() {
   updateNodeProximity(dt);
   updateShowcases();
   updateCamera(dt);
+  updateMeadow(camera.position, car.position);
+  updateTreeFocus(car.position);
   updateAudio();
   // 所有移动/转向/碰撞修正都已完成：先把 car 整棵子树（含车底 AO 与四轮暗斑）
   // 的世界矩阵一次性刷到最新，再同步平行光。阴影贴片与车轮共用同一帧矩阵，
   // 不存在跨帧 lerp，也不存在"车先动、影子后动"的 1 帧延迟。
+  updateAtmosphere(dt, reduceMotionQuery?.matches);
   updateStylize(sun, dt);
   updateNightLights();
   if (postfx) postfx.begin();

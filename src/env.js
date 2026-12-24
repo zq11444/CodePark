@@ -1,9 +1,12 @@
 import * as THREE from 'three';
+import { orchardMeshes, buildOrchardHorizon } from './orchard.js';
+import { buildMeadow, meadowValue, shadeMeadowGround } from './meadow.js';
 import { TIMELINE_NODES } from './projects.js';
 import {
   GARAGE_X, GARAGE_Z, GARAGE_PAD_HALF_W, GARAGE_PAD_HALF_D, BOARD_BACK, BOARD_HALF_W
 } from './showcase.js';
-import { stylizeMaterial, getWindTime } from './stylize.js';
+import { skyMaterial } from './atmosphere.js';
+import { stylizeMaterial, getWindTime, MOODS, skyWeights, skyClock } from './stylize.js';
 import { getEnvironmentKit, createKitMaterial } from './environment-assets.js';
 import { baseTerrainHeight, createTerrainField, smoothstep } from './terrain.js';
 
@@ -69,7 +72,7 @@ let scene = null;
 let trees = [];
 let obstacles = [];
 let windLines = null;   // 低空风线池（8 条，1 个 InstancedMesh）
-let skyDome = null;     // P2-2：天空穹顶引用，氛围切换时重绘渐变贴图
+let skyDome = null;     // P2-2：天空穹顶引用，氛围切换时混合三档天空
 let lampPosts = [];     // 路灯柱独立静态圆碰撞（绝不混入 trees[]）
 let lampGlow = null;    // 路灯灯罩材质，供氛围切换联动
 let streetlightHeads = []; // 灯头悬空世界坐标（uLamps 用），不是柱脚
@@ -117,62 +120,43 @@ export function getRoadInfoAt(x, z) {
 // ------------------------------------------------------------
 export function makeSkyDome(targetScene, horizon = HORIZON) {
   const cv = document.createElement('canvas');
-  cv.width = 64;          // 64 而非 16：竖向渐变更平滑，肉眼看不到色阶
+  // The three ramps share a texture. Changes of mood only blend their weights.
+  cv.width = 48;
   cv.height = 512;
   const ctx = cv.getContext('2d');
-
-  // 默认傍晚配色：与 P0 原六段渐变严格一致（MOODS.sunset.sky）。
-  const DEFAULT_SKY = {
-    top: '#2c3a63', upper: '#4e5583', mid: '#8a7a9b', warm: '#cf8f93',
-    horizon: horizon, glow: 'rgba(255, 206, 150, 0.22)'
-  };
-
-  function paint(sky) {
-    const h = '#' + (sky.horizon ?? horizon).toString(16).padStart(6, '0');
-    ctx.clearRect(0, 0, 64, 512);
+  const skies = [MOODS.day.sky, MOODS.sunset.sky, MOODS.night.sky];
+  skies.forEach((sky, i) => {
+    const h = '#' + (i === 1 ? horizon : sky.horizon).toString(16).padStart(6, '0');
     const g = ctx.createLinearGradient(0, 0, 0, 512);
-    g.addColorStop(0.00, sky.top);     // 天顶
-    g.addColorStop(0.34, sky.upper);   // 上层
-    g.addColorStop(0.46, sky.mid);     // 中层
-    g.addColorStop(0.55, sky.warm);    // 近地平线
-    g.addColorStop(0.62, h);           // 地平线
-    g.addColorStop(1.00, h);           // 地平线以下（被地面遮住，保持同色）
+    g.addColorStop(0.00, sky.top);
+    g.addColorStop(0.20, sky.upper);
+    g.addColorStop(0.34, sky.mid);
+    g.addColorStop(0.49, sky.warm);
+    g.addColorStop(0.62, h);
+    g.addColorStop(1.00, h);
     ctx.fillStyle = g;
-    ctx.fillRect(0, 0, 64, 512);
-
-    // 地平线上方一小团余晖（半径必须小，否则整片天被漂白——实测踩过）
-    const glow = ctx.createRadialGradient(32, 320, 10, 32, 320, 110);
-    glow.addColorStop(0.0, sky.glow);
-    glow.addColorStop(1.0, sky.glow.replace(/[\d.]+\)$/, '0)'));
-    ctx.globalCompositeOperation = 'lighter';
-    ctx.fillStyle = glow;
-    ctx.fillRect(0, 0, 64, 512);
-    ctx.globalCompositeOperation = 'source-over';
-  }
-
-  paint(DEFAULT_SKY);
-
+    ctx.fillRect(i*16, 0, 16, 512);
+  });
   const tex = new THREE.CanvasTexture(cv);
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.generateMipmaps = false;
+  tex.minFilter = THREE.LinearFilter;
   const dome = new THREE.Mesh(
     new THREE.SphereGeometry(480, 32, 16),
-    new THREE.MeshBasicMaterial({ map: tex, side: THREE.BackSide, fog: false, depthWrite: false })
+    skyMaterial(tex, skyWeights, skyClock)
   );
-  // 关键：天空是按 sRGB hex 手写的，不要再被 ACES 压一遍，否则整体发灰、和雾色断层
-  dome.material.toneMapped = false;
+  dome.name = 'PaintedSky';
   dome.renderOrder = -10;
+  dome.frustumCulled = false;
   targetScene.add(dome);
-
-  // P2-2：暴露重绘入口，氛围切换时只更新这张 64×512 的贴图，零几何重建。
   dome.repaintSky = (sky) => {
-    if (!sky) return;
-    paint(sky);
-    tex.needsUpdate = true;
+    const index = skies.indexOf(sky);
+    if (index >= 0) skyWeights.set(0, 0, 0).setComponent(index, 1);
   };
   return dome;
 }
 
-// P2-2 氛围切换入口：只重绘天空贴图，不改几何 / 材质类。
+// P2-2 氛围切换入口：只更新天空权重，不改几何 / 材质类。
 export function applySkyMood(sky) {
   if (skyDome && typeof skyDome.repaintSky === 'function') skyDome.repaintSky(sky);
 }
@@ -184,7 +168,7 @@ export function makeGrassTexture(renderer) {
   const cv = document.createElement('canvas');
   cv.width = cv.height = size;
   const ctx = cv.getContext('2d');
-  ctx.fillStyle = '#7b9459';
+  ctx.fillStyle = '#528953';
   ctx.fillRect(0, 0, size, size);
   // P1-2：大尺度柔和色块起伏 —— 少量超大半径径向渐变叠加，打破纯色平板感。
   // 无周期/无 repeat/无三角函数，绝不会产生横条纹；保留 P0 傍晚草绿对比度。
@@ -211,9 +195,12 @@ export function makeGrassTexture(renderer) {
   const data = img.data;
   const ch = (v) => Math.min(255, Math.max(0, v));
   for (let i = 0; i < data.length; i += 4) {
-    const n = (Math.random() - 0.5) * 4;
-    data[i] = ch(data[i] + n * 0.65);
-    data[i + 1] = ch(data[i] + n);
+    const pixel = i / 4;
+    const field = typeof meadowValue === 'function'
+      ? meadowValue((pixel % size) / size, 1 - Math.floor(pixel / size) / size) : .5;
+    const n = (Math.random() - 0.5) * 4 + (field - .5) * 69;
+    data[i] = ch(data[i] + n * 0.96);
+    data[i + 1] = ch(data[i + 1] + n);
     data[i + 2] = ch(data[i + 2] + n * 0.55);
   }
   ctx.putImageData(img, 0, 0);
@@ -286,6 +273,7 @@ function buildTerrain(renderer) {
       vertexColors: true, flatShading: true
     })
   );
+  shadeMeadowGround(ground.material);
   ground.name = 'Terrain_Heightfield';
   ground.receiveShadow = true;
   terrainMesh = ground;
@@ -408,15 +396,6 @@ function buildForestHorizon() {
   buildFarRidgeMesh();
   const random = seededRandom(0x51f15e);
   const entries = [];
-  const coniferVariants = [
-    buildConiferGeometry([
-      { y: 0.0, h: 2.2, r: 1.05 }, { y: 1.0, h: 2.05, r: 0.78 }, { y: 2.0, h: 2.25, r: 0.52 }
-    ]),
-    buildConiferGeometry([
-      { y: 0.0, h: 1.8, r: 1.2 }, { y: 0.9, h: 1.85, r: 0.92 }, { y: 1.8, h: 2.0, r: 0.62 }, { y: 2.7, h: 1.6, r: 0.34 }
-    ])
-  ];
-
   const pushTree = (x, z, y, scale, color, variant) => {
     entries.push({ x, z, y, scale, yaw: random() * Math.PI * 2, color, variant });
   };
@@ -511,6 +490,16 @@ function buildForestHorizon() {
   horizonForestEntries = entries
     .filter((entry) => Math.abs(entry.x) <= 90 && Math.abs(entry.z) <= 90)
     .map((entry) => ({ x: entry.x, z: entry.z, scale: entry.scale }));
+  if (buildOrchardHorizon(scene, entries)) return;
+  const coniferVariants = [
+    buildConiferGeometry([
+      { y: 0.0, h: 2.2, r: 1.05 }, { y: 1.0, h: 2.05, r: 0.78 }, { y: 2.0, h: 2.25, r: 0.52 }
+    ]),
+    buildConiferGeometry([
+      { y: 0.0, h: 1.8, r: 1.2 }, { y: 0.9, h: 1.85, r: 0.92 }, { y: 1.8, h: 2.0, r: 0.62 }, { y: 2.7, h: 1.6, r: 0.34 }
+    ])
+  ];
+
   const byVariant = [[], []];
   for (const entry of entries) byVariant[entry.variant].push(entry);
   const material = new THREE.MeshStandardMaterial({
@@ -1905,6 +1894,10 @@ export function getStreetlightHeads() {
 }
 
 // 氛围联动：day 全灭 / sunset 微亮 / night 高亮暖黄（> Bloom 阈值自然发光）
+export function streetlightLens() {
+  return lampGlow?.lensMat;
+}
+
 export function setStreetlightMood(mood) {
   if (!lampGlow) return;
   const night = mood === 'night';
@@ -1916,7 +1909,7 @@ function readEnvironmentKit() {
   return typeof getEnvironmentKit === 'function' ? getEnvironmentKit() : null;
 }
 
-function buildGroundDetails() {
+function buildFallbackGrass() {
   function tuftGeometry() {
     const pos = [];
     for (let i = 0; i < 3; i++) {
@@ -2024,13 +2017,19 @@ function buildGroundDetails() {
     if (tufts.instanceColor) tufts.instanceColor.needsUpdate = true;
     scene.add(tufts);
   }
+}
 
+function buildGroundDetails() {
+  const allowed = (x, z) => !onRoadSurface(x, z, 1.0) && !isInExcludedArea(x, z, 1.0);
+  if (!buildMeadow(scene, terrainMesh.geometry, GROUND_SIZE, allowed)) buildFallbackGrass();
+
+  const dummy = new THREE.Object3D();
   const pebbles = new THREE.InstancedMesh(
     new THREE.IcosahedronGeometry(0.09, 0),
     new THREE.MeshStandardMaterial({ color: 0xa8aea5, roughness: 1, flatShading: true }),
     280
   );
-  placed = 0;
+  let placed = 0;
   while (placed < 280) {
     const x = (Math.random() - 0.5) * 172;
     const z = (Math.random() - 0.5) * 172;
@@ -2245,10 +2244,11 @@ export function batchTreesForRender() {
   if (treeBatch || kitTreeBatch || trees.length === 0) return;
   const realTrees = trees.filter((t) => t.pivot && t.pivot.isObject3D);
   const kit = readEnvironmentKit();
-  if (kit && kit.pines && kit.pines.length) {
-    // Forest Pond 松树：每树种 1 个 InstancedMesh（整棵树含树干与 5 层树冠），
+  const orchard = orchardMeshes(scene, realTrees.length);
+  if (orchard || (kit && kit.pines && kit.pines.length)) {
+    // 树干和叶片共用同一份实例矩阵。新资产加载失败时使用 Forest Pond 松树。
     // 碰撞、树位、scale 与 sway 全部沿用原 trees[] 数据，只替换渲染表现。
-    const meshes = kit.pines.map((src) => {
+    const meshes = orchard ? orchard.map(pair => pair.core) : kit.pines.map((src) => {
       const mesh = new THREE.InstancedMesh(src.geometry, createKitMaterial({ roughness: 0.94 }), realTrees.length);
       mesh.name = `PineKit_${src.name}`;
       mesh.castShadow = true;
@@ -2271,6 +2271,7 @@ export function batchTreesForRender() {
       if (group) group.visible = false;
     });
     meshes.forEach((mesh, index) => { mesh.count = counts[index]; });
+    orchard?.forEach(({ leaves }, i) => { leaves.count = counts[i]; });
     syncAllKitTrees();
     return;
   }

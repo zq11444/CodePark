@@ -35,10 +35,10 @@ export const MOODS = {
     lightColor: 0xfff4e0, shadowTint: 0x8fa2c4, groundTint: 0x9fb56e,
     ambient: 0xc8d9f0, ambientStrength: 0.24, bounceStrength: 0.34,
     sunColor: 0xfff4e0, sunIntensity: 1.5, sunOffset: [42, 38, 22],
-    fog: 0xbcd8e8, fogNear: 95, fogFar: 300, background: 0x9fc8e8, exposure: 1.0,
+    fog: 0x9acbe2, fogNear: 58, fogFar: 280, background: 0x9fc8e8, exposure: 1.0,
     headlight: 0, lamp: 0,
     ambientLight: 0.42, hemiSky: 0xdcecff, hemiGround: 0x8fa87c, hemiIntensity: 0.9,
-    sky: { top: '#3f7bc4', upper: '#79ace0', mid: '#b7d8ef', warm: '#e6f2f8', horizon: 0xcfe9f7, glow: 'rgba(255, 244, 210, 0.14)' }
+    sky: { top: '#1059af', upper: '#197bc4', mid: '#47ace2', warm: '#94dafa', horizon: 0xcfe9f7 }
   },
   sunset: {
     label: '傍晚',
@@ -48,26 +48,48 @@ export const MOODS = {
     fog: 0xdca58f, fogNear: 75, fogFar: 250, background: 0x57608f, exposure: 1.02,
     headlight: 0.25, lamp: 0.18,
     ambientLight: 0.32, hemiSky: 0xffdfc0, hemiGround: 0x829677, hemiIntensity: 0.8,
-    sky: { top: '#2c3a63', upper: '#4e5583', mid: '#8a7a9b', warm: '#cf8f93', horizon: 0xf0a978, glow: 'rgba(255, 206, 150, 0.22)' }
+    sky: { top: '#342966', upper: '#624881', mid: '#c56784', warm: '#ff9661', horizon: 0xf0a978 }
   },
   night: {
     label: '夜色',
     lightColor: 0x9db2e2, shadowTint: 0x2e3860, groundTint: 0x3e4a70,
     ambient: 0x4a5a90, ambientStrength: 0.20, bounceStrength: 0.20,
     sunColor: 0xa8bce8, sunIntensity: 0.55, sunOffset: [-32, 30, -18],
-    fog: 0x243056, fogNear: 55, fogFar: 200, background: 0x121a30, exposure: 1.10,
+    fog: 0x2b3765, fogNear: 48, fogFar: 192, background: 0x121a30, exposure: 1.10,
     headlight: 1.0, lamp: 1.0,
     ambientLight: 0.14, hemiSky: 0x4a5a90, hemiGround: 0x1e2742, hemiIntensity: 0.35,
-    sky: { top: '#080d1f', upper: '#141d3d', mid: '#26315c', warm: '#3a4878', horizon: 0x46588c, glow: 'rgba(150, 180, 255, 0.16)' }
+    sky: { top: '#040921', upper: '#0d1543', mid: '#202961', warm: '#3c5088', horizon: 0x46588c }
   }
 };
 
 let currentMood = 'sunset';
+export const skyWeights = new THREE.Vector3(0,1,0);
+export const skyClock = { value: 0 };
+
+// A small seamless coverage map avoids per-fragment procedural noise. The
+// projection is shared by the grass, trees, road and vehicle in world space.
+function cloudCover() {
+  const size = 128, data = new Uint8Array(size*size);
+  for (let i = 0; i < data.length; i++) {
+    const x = (i % size)*Math.PI*2/size, y = Math.floor(i/size)*Math.PI*2/size;
+    const n = Math.sin(2*x + Math.cos(y)) + .8*Math.cos(3*y + Math.sin(3*x))
+      + .46*Math.sin(4*x+5*y) + .27*Math.cos(7*x-6*y) + .16*Math.sin(12*x+7*y);
+    data[i] = Math.round(255 * THREE.MathUtils.smoothstep(n, .24, 1.32));
+  }
+  const tex = new THREE.DataTexture(data, size, size, THREE.RedFormat);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.magFilter = tex.minFilter = THREE.LinearFilter;
+  tex.needsUpdate = true;
+  return tex;
+}
 
 // ------------------------------------------------------------
 // 2. 共享 uniform（所有材质共用同一组对象，每帧只更新一次）
 // ------------------------------------------------------------
 const uniforms = {
+  uCoverage: { value: cloudCover() },
+  uSkyTime: skyClock,
+  uSkyWeights: { value: skyWeights },
   uLightDir:        { value: new THREE.Vector3(0.55, 0.62, 0.55).normalize() },
   uLightColor:      { value: PALETTE.sunColor.clone() },
   uLightIntensity:  { value: 1.35 },
@@ -104,15 +126,31 @@ const paintUniforms = {
 // ------------------------------------------------------------
 // 3. 顶点注入：拿到世界坐标 + 世界法线（自己算，避免依赖 three 的内部 varying）
 // ------------------------------------------------------------
+const LEAF_HEAD = /* glsl */`
+attribute vec2 brushOffset;
+uniform float uTime;
+`;
 const VERT_HEAD = /* glsl */`
 varying vec3 vStylWorldPos;
 varying vec3 vStylWorldNormal;
 `;
 
-// P2-1：仅 wind 材质追加的顶点声明。uTime 必须出现在顶点阶段，
-// 否则 begin_vertex 之后拿不到时间；片元阶段完全不需要它。
+// Both stages sample the same moving noise. RG is the static normal field.
+const FIELD_HEAD = /* glsl */`
+uniform sampler2D uField;
+uniform vec4 uFlow;
+uniform vec3 uFieldScale;
+float meadowGust(vec2 p) {
+  vec2 flow = normalize(vec2(.16, .11)) * uTime;
+  return texture2D(uField, (p - flow * uFlow.x) / uFieldScale.x).b;
+}
+`;
 const WIND_HEAD = /* glsl */`
 uniform float uTime;
+#if defined(MEADOW) || defined(MEADOW_FLOWER)
+  uniform vec2 uMeadowCar;
+  ${FIELD_HEAD}
+#endif
 `;
 
 const PAINT_VERT_HEAD = /* glsl */`
@@ -144,9 +182,14 @@ const WIND_BODY = /* glsl */`
     worldXZ = ( modelMatrix[ 3 ] ).xz;
   #endif
 
-  // 斜向推进的行进波 + 一层轻微高频阵风扰动。
+  #if defined(MEADOW) || defined(MEADOW_FLOWER)
+  float gust = meadowGust(worldXZ);
+  float flutter = texture2D(uField, (worldXZ - vec2(.82,.57) * uTime * uFlow.w) * 10.0 / uFieldScale.x).b;
+  float wave = (.48 + (.5 - gust) * uFlow.y * 2.2 + (flutter - .5) * uFlow.z * 2.0) * uFieldScale.y * 2.0;
+  #else
   float wave = sin( worldXZ.x * 0.16 + worldXZ.y * 0.11 - uTime * 2.6 );
   wave += 0.16 * sin( uTime * 7.3 + worldXZ.x * 0.91 - worldXZ.y * 0.63 );
+  #endif
 
   // 叶尖 0.65 处满幅，0.45 的短叶只摆约 45%，自然错落。
   float tipT = clamp( ( position.y - 0.04 ) / 0.61, 0.0, 1.0 );
@@ -165,12 +208,45 @@ const WIND_BODY = /* glsl */`
 
   transformed += windLocal * ( wave * 0.22 * bend );
   transformed.y -= abs( wave ) * 0.045 * bend;
+  #if defined(MEADOW) || defined(MEADOW_FLOWER)
+    vec2 delta = worldXZ - uMeadowCar;
+    float press = 1.0 - smoothstep(0.55, 1.75, length(delta));
+    vec3 push = vec3(delta.x, 0.0, delta.y) / max(length(delta), 0.1);
+    transformed.xz += vec2(dot(colX, push), dot(colZ, push)) / scaleSq * press * bend * 0.38;
+    transformed.y *= 1.0 - 0.82 * press;
+    float viewRange = distance(cameraPosition.xz, worldXZ);
+    float endDist = uFieldScale.z;
+    float transition = 13.0;
+    #ifdef MEADOW
+      endDist = instanceColor.r;
+      transition = instanceColor.b;
+      vColor.rgb = vec3(vColor.g);
+      transformed.xz *= 1.22;
+    #endif
+    float fade = 1.0 - smoothstep(endDist - transition, endDist, viewRange);
+    transformed *= fade;
+  #endif
 }
 `;
 
 const VERT_BODY = /* glsl */`
 #include <begin_vertex>
 {
+  #ifdef LEAF_BRUSH
+    vec3 center = (instanceMatrix * vec4(position, 1.0)).xyz;
+    vec3 right = vec3(viewMatrix[0].x, viewMatrix[1].x, viewMatrix[2].x);
+    vec3 up = vec3(viewMatrix[0].y, viewMatrix[1].y, viewMatrix[2].y);
+    #ifdef FOREST_EDGE
+      up = vec3(0.0, 1.0, 0.0);
+    #endif
+    vec3 shift = right * brushOffset.x + up * brushOffset.y;
+    #ifndef FOREST_EDGE
+      float gust = sin(dot(center.xz, vec2(.16,.11)) - uTime*2.6);
+      shift.xz += vec2(.034,.023) * (gust + .24*sin(uTime*5.0 + center.y*8.0));
+    #endif
+    // Uniform tree scale: invert the instance rotation without a matrix inverse.
+    transformed += (shift * mat3(instanceMatrix)) / length(instanceMatrix[0].xyz);
+  #endif
   vec4 stylWorld = vec4( transformed, 1.0 );
   vec3 stylNrm   = objectNormal;
   #ifdef USE_INSTANCING
@@ -188,6 +264,15 @@ const VERT_BODY = /* glsl */`
 const FRAG_HEAD = /* glsl */`
 varying vec3 vStylWorldPos;
 varying vec3 vStylWorldNormal;
+#if defined(MEADOW) || defined(MEADOW_GROUND)
+  uniform float uTime;
+  uniform sampler2D uGrassMap;
+  uniform vec3 uPalette[4];
+  ${FIELD_HEAD}
+#endif
+uniform sampler2D uCoverage;
+uniform vec3 uSkyWeights;
+uniform float uSkyTime;
 uniform vec3  uLightDir;
 uniform vec3  uLightColor;
 uniform float uLightIntensity;
@@ -218,7 +303,28 @@ const FRAG_BODY = /* glsl */`
   #else
     N = normalize( vStylWorldNormal );
   #endif
-  #ifdef DOUBLE_SIDED
+  #if defined(MEADOW) || defined(MEADOW_GROUND)
+    vec2 p = vStylWorldPos.xz;
+    // Broad color patches also break up repetitions of the 20 m detail map.
+    vec2 uv = p * vec2(1.0,-1.0);
+    float patchValue = texture2D(uGrassMap, uv / 65.0 + .5).r;
+    vec2 fieldUV = uv / uFieldScale.x + vec2(.08,-.06) * patchValue;
+    vec2 slope = texture2D(uField, fieldUV).rg * 2.0 - 1.0;
+    N = normalize(vec3(slope.x, sqrt(max(.04, 1.0-dot(slope,slope))), -slope.y));
+    float gust = meadowGust(p);
+    vec3 meadow = mix(uPalette[0], uPalette[1], smoothstep(.19, 1.03, patchValue));
+    meadow = mix(meadow, uPalette[3], .40 * gust);
+    #ifdef MEADOW_GROUND
+      meadow *= clamp(.79 + diffuseColor.g * .74, .66, 1.12);
+    #else
+      meadow *= diffuseColor.g;
+    #endif
+    // Cool the shadow side towards dusk without changing the shared lamp pass.
+    float moon = 1.0 - smoothstep(.6, 1.2, uLightIntensity);
+    baseColor = mix(meadow, meadow * vec3(.62,.83,1.0) + vec3(.0,.0,.055), moon);
+  #elif defined(MEADOW_FLOWER)
+    N = vec3(0.0, 1.0, 0.0);
+  #elif defined(DOUBLE_SIDED)
     if ( ! gl_FrontFacing ) N = - N;   // 草丛等双面材质：背面法线要翻
   #endif
 
@@ -241,7 +347,26 @@ const FRAG_BODY = /* glsl */`
     ) : 1.0;
   #endif
 
-  float lit = clamp( term * shadowMask, 0.0, 1.0 );
+  #if defined(MEADOW) || defined(MEADOW_GROUND)
+    // Two soft-edged cel thresholds preserve the displacement brush strokes.
+    float lightBand = .64 * smoothstep(.02,.24,ndl) + .36 * smoothstep(.43,.67,ndl);
+    baseColor = mix(baseColor, uPalette[2], .51 * (1.0 - lightBand));
+    term = .74 + .26 * lightBand;
+  #endif
+  #ifdef LEAF_BRUSH
+    // Undo darkening from cutout mipmaps averaging transparent texels.
+    baseColor /= max(diffuseColor.a, .50);
+    float highlight = smoothstep(.48, .66, ndl);
+    baseColor.r += baseColor.g * (.068 + .17 * highlight);
+    baseColor.b *= .87;
+    baseColor = mix(baseColor * vec3(.70,.91,1.14), baseColor * vec3(1.25,1.16,.79), highlight);
+    term = .23 + .56 * smoothstep(-.07,.06,ndl) + .21 * highlight;
+  #endif
+  vec2 cloudXZ = vStylWorldPos.xz - uLightDir.xz * vStylWorldPos.y / max(.28,uLightDir.y);
+  vec2 drift = vec2(.82,.57) * uSkyTime * 1.15;
+  float cloud = texture2D(uCoverage, (cloudXZ - drift) / 158.0).r;
+  float cover = cloud * dot(uSkyWeights, vec3(.39,.31,.085));
+  float lit = clamp(term * shadowMask * (1.0-cover), 0.0, 1.0);
 
   // ---- 亮部：底色 × 暖阳；暗部：底色 × 冷紫 ----
   vec3 litCol  = baseColor * uLightColor * uLightIntensity;
@@ -327,6 +452,8 @@ const FRAG_BODY = /* glsl */`
       nightGlow += vec3( 1.0, 0.72, 0.40 ) * radial * vert * face * center * lamp.w * 0.50;
     }
   }
+  // Cool the cloud shadow before adding the artificial lights.
+  shaded *= mix(vec3(1.),vec3(.74,.91,1.15),cover);
   shaded += nightGlow;
 
   // ---- P1 HDR 预算：受光部分封顶 0.98，HDR (>1.0) 余量只留给真正的自发光 ----
@@ -376,11 +503,12 @@ export function stylizeMaterial(material, options = {}) {
 
   material.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, uniforms);
-    if (useWind) Object.assign(shader.uniforms, windUniforms);
+    if (useWind || material.defines.MEADOW_GROUND || material.defines.LEAF_BRUSH) Object.assign(shader.uniforms, windUniforms);
     if (usePaint) Object.assign(shader.uniforms, paintUniforms);
 
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\n' + VERT_HEAD +
+        (material.defines.LEAF_BRUSH ? LEAF_HEAD : '') +
         (useWind ? WIND_HEAD : '') + (usePaint ? PAINT_VERT_HEAD : ''))
       .replace('#include <begin_vertex>', vertBody);
 
@@ -459,6 +587,53 @@ export function updateNightLighting(state) {
 //    ctx 由 main.js 注入（sun / scene / renderer / ambient / hemi / sky），
 //    缺省时仅更新共享 uniform —— Node 单测无需 DOM 也能验证还原。
 // ------------------------------------------------------------
+let transition;
+
+// Capture the live values, including an interrupted transition. Allocate only
+// when switching, never in the frame loop. The HUD can show the target at once.
+function captureAtmosphere(ctx, apply) {
+  const { sun, sunOffset, ambientLight, hemiLight, scene, renderer } = ctx;
+  const vectors = [skyWeights, sun.color, sunOffset, hemiLight.color, hemiLight.groundColor,
+    scene.fog.color, scene.background, uniforms.uShadowTint.value, uniforms.uGroundTint.value,
+    uniforms.uAmbientColor.value];
+  const values = [[sun,'intensity'], [ambientLight,'intensity'], [hemiLight,'intensity'],
+    [scene.fog,'near'], [scene.fog,'far'], [renderer,'toneMappingExposure'],
+    [uniforms.uAmbientStrength,'value'], [uniforms.uBounceStrength,'value'],
+    ...uniforms.uLamps.value.map(light => [light,'w'])];
+  if (ctx.lens) values.push([ctx.lens, 'emissiveIntensity']);
+  const from = vectors.map(v => v.clone());
+  const initial = values.map(([obj,k]) => obj[k]);
+  apply();
+  const to = vectors.map(v => v.clone());
+  const final = values.map(([obj,k]) => obj[k]);
+  return t => {
+    for (let i=0; i<vectors.length; i++) vectors[i].copy(from[i]).lerp(to[i],t);
+    for (let i=0; i<values.length; i++) {
+      const pair = values[i];
+      pair[0][pair[1]] = initial[i] + (final[i]-initial[i])*t;
+    }
+  };
+}
+
+export function changeAtmosphere(ctx, apply, immediate) {
+  if (immediate) {
+    transition = null;
+    apply();
+    return;
+  }
+  transition = { elapsed: 0, blend: captureAtmosphere(ctx, apply) };
+  transition.blend(0);
+}
+
+export function updateAtmosphere(dt, reducedMotion) {
+  if (!reducedMotion) skyClock.value += dt;
+  if (!transition) return;
+  transition.elapsed += dt;
+  const t = reducedMotion ? 1 : Math.min(1, transition.elapsed / .85);
+  transition.blend(t*t*(3-2*t));
+  if (t === 1) transition = null;
+}
+
 export function setStylizeMood(mood, ctx = null) {
   const cfg = MOODS[mood] || MOODS.sunset;
   currentMood = MOODS[mood] ? mood : 'sunset';

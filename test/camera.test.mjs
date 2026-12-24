@@ -24,8 +24,8 @@ if (!camera) {
   const driving = CAMERA_PRESETS.driving;
   check('driving preset matches the active camera configuration',
     driving.fov === 40 && driving.speedFovBoost === 4 &&
-    driving.lookHeight === 1.35 &&
-    driving.offset.every((value, index) => value === [0, 6.8, -16.5][index]) &&
+    driving.lookHeight === 3.35 &&
+    driving.offset.every((value, index) => value === [0, 5.65, -16.5][index]) &&
     Object.keys(CAMERA_PRESETS).length === 1);
   const restingFov = getCameraFovTarget(0, 0);
   const speedFov = getCameraFovTarget(1, 0);

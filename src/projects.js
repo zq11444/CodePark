@@ -51,7 +51,7 @@ export const TIMELINE_NODES = [
   {
     date: 'FUTURE',
     title: '更多创意探索',
-    description: '时间轴还在继续延伸...',
+    description: '更多创意作品正在筹备，敬请期待！',
     status: 'coming_soon',
     x: -60,
     z: 76,
