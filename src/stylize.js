@@ -106,6 +106,7 @@ const uniforms = {
   uHeadlightPosL:   { value: new THREE.Vector3() },
   uHeadlightPosR:   { value: new THREE.Vector3() },
   uHeadlightDir:    { value: new THREE.Vector3(0, 0, 1) },
+  uHeadlightUp:     { value: new THREE.Vector3(0, 1, 0) },
   uHeadlightStrength: { value: 0 },
   uLamps:           { value: Array.from({ length: 12 }, () => new THREE.Vector4()) }
 };
@@ -131,6 +132,9 @@ attribute vec2 brushOffset;
 uniform float uTime;
 `;
 const VERT_HEAD = /* glsl */`
+#ifdef RIVER_REEDS
+  uniform float uSkyTime;
+#endif
 varying vec3 vStylWorldPos;
 varying vec3 vStylWorldNormal;
 `;
@@ -149,6 +153,7 @@ const WIND_HEAD = /* glsl */`
 uniform float uTime;
 #if defined(MEADOW) || defined(MEADOW_FLOWER)
   uniform vec2 uMeadowCar;
+  uniform float uMeadowFade;
   ${FIELD_HEAD}
 #endif
 `;
@@ -216,14 +221,12 @@ const WIND_BODY = /* glsl */`
     transformed.y *= 1.0 - 0.82 * press;
     float viewRange = distance(cameraPosition.xz, worldXZ);
     float endDist = uFieldScale.z;
-    float transition = 13.0;
     #ifdef MEADOW
       endDist = instanceColor.r;
-      transition = instanceColor.b;
-      vColor.rgb = vec3(vColor.g);
+      vColor.rgb = color.rgb;
       transformed.xz *= 1.22;
     #endif
-    float fade = 1.0 - smoothstep(endDist - transition, endDist, viewRange);
+    float fade = 1.0 - smoothstep(endDist - uMeadowFade, endDist, viewRange);
     transformed *= fade;
   #endif
 }
@@ -232,6 +235,18 @@ const WIND_BODY = /* glsl */`
 const VERT_BODY = /* glsl */`
 #include <begin_vertex>
 {
+  #if defined(EDGE_BASE) || defined(EDGE_WOOD) || defined(EDGE_LEAVES)
+    float edgeDist = length(instanceMatrix[3].xz - uTreeFocus.xz);
+    float edgeDetail = 1.0 - smoothstep(uEdgeRange.x, uEdgeRange.y, edgeDist);
+    #ifdef EDGE_WOOD
+      // Keep roots planted while the solid trunk fills the tapered card.
+      transformed.xz *= edgeDetail * (2.0 - edgeDetail);
+    #endif
+  #endif
+  #ifdef RIVER_REEDS
+    float gust = sin(dot(position.xz, vec2(.58,.4)) - 1.8*uSkyTime);
+    transformed.xz += vec2(.082,.057) * uv.y * gust;
+  #endif
   #ifdef LEAF_BRUSH
     vec3 center = (instanceMatrix * vec4(position, 1.0)).xyz;
     vec3 right = vec3(viewMatrix[0].x, viewMatrix[1].x, viewMatrix[2].x);
@@ -240,6 +255,13 @@ const VERT_BODY = /* glsl */`
       up = vec3(0.0, 1.0, 0.0);
     #endif
     vec3 shift = right * brushOffset.x + up * brushOffset.y;
+    #ifdef EDGE_LEAVES
+      // Grow the cutout around its GLB emitter, leaving the underlying crown intact.
+      shift *= edgeDetail;
+    #elif defined(EDGE_BASE)
+      // Only the trunk card uses the centre texel for all four vertices.
+      if (all(equal(uv,vec2(.5)))) shift.xz *= 1. - smoothstep(.26,.9,edgeDetail);
+    #endif
     #ifndef FOREST_EDGE
       float gust = sin(dot(center.xz, vec2(.16,.11)) - uTime*2.6);
       shift.xz += vec2(.034,.023) * (gust + .24*sin(uTime*5.0 + center.y*8.0));
@@ -254,7 +276,13 @@ const VERT_BODY = /* glsl */`
     stylNrm   = mat3( instanceMatrix ) * stylNrm;
   #endif
   vStylWorldPos    = ( modelMatrix * stylWorld ).xyz;
-  vStylWorldNormal = normalize( mat3( modelMatrix ) * stylNrm );
+  #ifdef MEADOW
+    // Sampled once at planting time, independent of tuft yaw and wind.
+    vec2 rootXZ = instanceColor.gb;
+    vStylWorldNormal = vec3(rootXZ.x, sqrt(max(0., 1.-dot(rootXZ,rootXZ))), rootXZ.y);
+  #else
+    vStylWorldNormal = normalize( mat3( modelMatrix ) * stylNrm );
+  #endif
 }
 `;
 
@@ -287,8 +315,29 @@ uniform float uTermHigh;
 uniform vec3  uHeadlightPosL;
 uniform vec3  uHeadlightPosR;
 uniform vec3  uHeadlightDir;
+uniform vec3  uHeadlightUp;
 uniform float uHeadlightStrength;
 uniform vec4  uLamps[ 12 ];
+
+// Resolve the low beam in the chassis frame. A wide horizontal fan and a
+// much narrower, downward-biased vertical lobe keep light below the crowns.
+float headlamp(vec3 delta, vec3 side, vec3 normalWS) {
+  float ahead = dot(delta, uHeadlightDir);
+  float dist2 = dot(delta, delta);
+  if (ahead <= 0. || dist2 >= 22.*22.) return 0.;
+  float lateral = abs(dot(delta, side));
+  float height = dot(delta, uHeadlightUp);
+  float width = .32 + .76 * ahead;
+  float fan = 1. - smoothstep(.24 * width, width, lateral);
+  float cutoff = 1. - smoothstep(-.055 * ahead, .40 + .10 * ahead, height);
+  float lower = smoothstep(-.55 - .44 * ahead, -.18 - .18 * ahead, height);
+  float r = sqrt(max(dist2, .0001));
+  float falloff = smoothstep(.0, 1.2, ahead) * (1. - smoothstep(7., 22., r)) / (1. + .008 * dist2);
+  // Soft wrap at grazing angles keeps grass readable. Back slopes stay dark.
+  float facing = dot(normalWS, -delta) / r;
+  float diffuse = smoothstep(-.10,.04,facing) * (.32 + .68 * sqrt(max(0.,facing)));
+  return fan * cutoff * lower * falloff * diffuse;
+}
 `;
 
 const FRAG_BODY = /* glsl */`
@@ -303,6 +352,13 @@ const FRAG_BODY = /* glsl */`
   #else
     N = normalize( vStylWorldNormal );
   #endif
+  #ifdef MEADOW_FLOWER
+    N = vec3(0.0, 1.0, 0.0);
+  #elif defined(DOUBLE_SIDED) && !defined(MEADOW)
+    if ( ! gl_FrontFacing ) N = - N;
+  #endif
+  vec3 lampNormal = N;
+  vec3 lampColor = baseColor;
   #if defined(MEADOW) || defined(MEADOW_GROUND)
     vec2 p = vStylWorldPos.xz;
     // Broad color patches also break up repetitions of the 20 m detail map.
@@ -310,7 +366,12 @@ const FRAG_BODY = /* glsl */`
     float patchValue = texture2D(uGrassMap, uv / 65.0 + .5).r;
     vec2 fieldUV = uv / uFieldScale.x + vec2(.08,-.06) * patchValue;
     vec2 slope = texture2D(uField, fieldUV).rg * 2.0 - 1.0;
-    N = normalize(vec3(slope.x, sqrt(max(.04, 1.0-dot(slope,slope))), -slope.y));
+    // Blender XY maps to world X/-Z. Project onto the local terrain plane.
+    // Low beams see less micro-relief than the broad cel lighting.
+    vec3 relief = vec3(slope.x, 0., -slope.y);
+    relief -= N * dot(N, relief);
+    lampNormal = normalize(N + .12 * relief);
+    N = normalize(N + .78 * relief);
     float gust = meadowGust(p);
     vec3 meadow = mix(uPalette[0], uPalette[1], smoothstep(.19, 1.03, patchValue));
     meadow = mix(meadow, uPalette[3], .40 * gust);
@@ -319,13 +380,10 @@ const FRAG_BODY = /* glsl */`
     #else
       meadow *= diffuseColor.g;
     #endif
+    lampColor = meadow;
     // Cool the shadow side towards dusk without changing the shared lamp pass.
     float moon = 1.0 - smoothstep(.6, 1.2, uLightIntensity);
     baseColor = mix(meadow, meadow * vec3(.62,.83,1.0) + vec3(.0,.0,.055), moon);
-  #elif defined(MEADOW_FLOWER)
-    N = vec3(0.0, 1.0, 0.0);
-  #elif defined(DOUBLE_SIDED)
-    if ( ! gl_FrontFacing ) N = - N;   // 草丛等双面材质：背面法线要翻
   #endif
 
   // ---- 硬边明暗交界（本模型的核心：一条可控的边，而不是物理衰减）----
@@ -383,78 +441,42 @@ const FRAG_BODY = /* glsl */`
   // ---- 环境项（替代被本模型忽略的 AmbientLight / HemisphereLight）----
   shaded += baseColor * uAmbientColor * uAmbientStrength;
 
-  // ---- P3 像素级夜灯：双车灯 + 路灯，直接照在每一个真实表面上 ----
-  // 没有几何贴片，所以地面 / 路沿 / 标线 / 积木 / 树干 / 车顶都按同一套世界坐标受光，
-  // 柏油路面不可能再"盖住"光斑，也不存在任何矩形或梯形边界。
-  vec3 nightGlow = vec3( 0.0 );
-
-  if ( uHeadlightStrength > 0.001 ) {
-    vec2 fwd = normalize( uHeadlightDir.xz + vec2( 0.0001 ) );
-    vec2 sideAxis = vec2( -fwd.y, fwd.x );   // 车头横向轴：分离左右两束光
-    vec3 dL = vStylWorldPos - uHeadlightPosL;
-    vec3 dR = vStylWorldPos - uHeadlightPosR;
-    float rL = length( dL.xz );
-    float rR = length( dR.xz );
-
-    // projFwd > 0 的硬门槛：只有车头前方的表面吃光，车门外侧 / 车身后方一律不亮
-    float projL = dot( dL.xz, fwd );
-    float projR = dot( dR.xz, fwd );
-    float frontL = smoothstep( 0.0, 0.9, projL );
-    float frontR = smoothstep( 0.0, 0.9, projR );
-
-    // 宽柔光锥：cos 0.68~0.96 羽化，22 单位射程按 1.8 次幂衰减
-    float coneL = smoothstep( 0.68, 0.96, dot( normalize( dL.xz + vec2( 0.0001 ) ), fwd ) )
-                * pow( max( 0.0, 1.0 - rL / 22.0 ), 1.8 );
-    float coneR = smoothstep( 0.68, 0.96, dot( normalize( dR.xz + vec2( 0.0001 ) ), fwd ) )
-                * pow( max( 0.0, 1.0 - rR / 22.0 ), 1.8 );
-
-    // 近处双灯分离：横向偏离各自灯轴的近场降权，10 单位外锥体自然交叠成一片
-    float latL = dot( dL.xz, sideAxis );
-    float latR = dot( dR.xz, sideAxis );
-    float laneL = 1.0 - 0.5 * smoothstep( 0.35, 2.0, abs( latL ) ) * ( 1.0 - smoothstep( 3.0, 10.0, rL ) );
-    float laneR = 1.0 - 0.5 * smoothstep( 0.35, 2.0, abs( latR ) ) * ( 1.0 - smoothstep( 3.0, 10.0, rR ) );
-
-    // 灯头处平滑起光（不留断层空隙，也不在保险杠上糊成一坨）
-    float nearL = smoothstep( 0.10, 0.85, rL );
-    float nearR = smoothstep( 0.10, 0.85, rR );
-
-    // 立体受光：竖直面迎光更亮、背光保留夜色对比；朝上的地面保底柔和漫反射
-    float ndL = clamp( dot( N, normalize( vec3( -dL.x, max( 2.4, rL * 0.55 ), -dL.z ) ) ), 0.0, 1.0 );
-    float ndR = clamp( dot( N, normalize( vec3( -dR.x, max( 2.4, rR * 0.55 ), -dR.z ) ) ), 0.0, 1.0 );
-    float ground = clamp( N.y, 0.0, 1.0 );
-    float faceL = mix( 0.08 + 0.92 * ndL, 0.44 + 0.56 * ndL, ground );
-    float faceR = mix( 0.08 + 0.92 * ndR, 0.44 + 0.56 * ndR, ground );
-
-    // 暖白卤素色：按底色明度调制能量，避免纯白硬加在绿草上把它推成灰白
-    vec3 halogen = vec3( 1.0, 0.92, 0.76 );
-    float lum = dot( baseColor, vec3( 0.299, 0.587, 0.114 ) );
-    vec3 beamTint = halogen * ( 0.60 + 0.40 * smoothstep( 0.04, 0.55, lum ) );
-    float beam = coneL * nearL * faceL * frontL * laneL
-               + coneR * nearR * faceR * frontR * laneR;
-    nightGlow += beamTint * beam * uHeadlightStrength * 0.34;
+  // The two headlights and the streetlights share the surface response.
+  vec3 nightGlow = vec3(0.);
+  if (uHeadlightStrength > .001) {
+    vec3 side = cross(uHeadlightUp, uHeadlightDir);
+    float beam = headlamp(vStylWorldPos - uHeadlightPosL, side, lampNormal)
+               + headlamp(vStylWorldPos - uHeadlightPosR, side, lampNormal);
+    nightGlow += vec3(1., .85, .57) * beam * uHeadlightStrength;
   }
 
-  // 路灯：xyz = 挑臂末端灯箱的世界坐标（灯头正下方），w = 当前氛围亮度。
-  // 主核半径 9.5 + 15.0 外晕双层叠加，边缘更柔、沿弯道连成连贯光带；中心压平不死白。
-  for ( int i = 0; i < 12; i++ ) {
-    vec4 lamp = uLamps[ i ];
-    if ( lamp.w > 0.001 ) {
-      vec2 delta = vStylWorldPos.xz - lamp.xz;
-      float r = length( delta );
-      float core = pow( max( 0.0, 1.0 - r / 9.5 ), 1.35 );
-      float halo = pow( max( 0.0, 1.0 - r / 15.0 ), 2.2 );
-      float radial = core * 0.60 + halo * 0.40;
-      float vert = clamp( 1.0 - abs( vStylWorldPos.y - lamp.y ) / 8.5, 0.0, 1.0 );
-      float nd = clamp( dot( N, normalize( vec3( -delta.x, 3.6, -delta.y ) ) ), 0.0, 1.0 );
-      float ground = clamp( N.y, 0.0, 1.0 );
-      float face = mix( 0.14 + 0.86 * nd, 0.44 + 0.56 * nd, ground );
-      float center = 0.80 + 0.20 * smoothstep( 0.0, 3.2, r );
-      nightGlow += vec3( 1.0, 0.72, 0.40 ) * radial * vert * face * center * lamp.w * 0.50;
-    }
+  for (int i = 0; i < 12; i++) {
+    vec4 lamp = uLamps[i];
+    if (lamp.w <= .001) continue;
+    vec3 toLamp = lamp.xyz - vStylWorldPos;
+    float radius2 = dot(toLamp.xz, toLamp.xz);
+    if (radius2 >= 15.*15. || toLamp.y <= 0.) continue;
+    float r = sqrt(radius2);
+    float core = 1. - smoothstep(.0, 9.5, r);
+    float halo = 1. - smoothstep(.0, 15., r);
+    float vert = smoothstep(.0, 1.5, toLamp.y) * (1. - smoothstep(5., 9., toLamp.y));
+    float facing = max(0., dot(lampNormal, normalize(toLamp)));
+    nightGlow += vec3(1., .72, .40) * (.6 * core + .4 * halo) * vert * sqrt(facing) * lamp.w * .68;
   }
   // Cool the cloud shadow before adding the artificial lights.
   shaded *= mix(vec3(1.),vec3(.74,.91,1.15),cover);
-  shaded += nightGlow;
+  #ifdef PAINT_RIVER
+    shaded = riverColor(shaded, vStylWorldPos, vUv, uSkyWeights, uSkyTime, cover, diffuseColor.a);
+    lampColor = shaded * .40;
+  #elif defined(MEADOW)
+    // The existing blade gradient also encodes how exposed the tip is.
+    nightGlow *= .36 + .55 * smoothstep(.76, 1.22, diffuseColor.g);
+  #elif defined(MEADOW_GROUND)
+    nightGlow *= .61;
+  #endif
+  // Compress the reflectance so dark asphalt stays readable while blades
+  // and foliage retain their pigment under warm artificial light.
+  shaded += nightGlow * (lampColor + .018) / (lampColor + .34);
 
   // ---- P1 HDR 预算：受光部分封顶 0.98，HDR (>1.0) 余量只留给真正的自发光 ----
   // 没有这一步，白色石雕/车顶会被 litCol×1.25 推过 Bloom 阈值，造成全屏泛白。
@@ -570,6 +592,7 @@ export function updateNightLighting(state) {
   if (state.headL) uniforms.uHeadlightPosL.value.copy(state.headL);
   if (state.headR) uniforms.uHeadlightPosR.value.copy(state.headR);
   if (state.dir) uniforms.uHeadlightDir.value.copy(state.dir);
+  if (state.up) uniforms.uHeadlightUp.value.copy(state.up);
   if (Number.isFinite(state.strength)) uniforms.uHeadlightStrength.value = state.strength;
   if (Array.isArray(state.lamps)) {
     for (let i = 0; i < LAMP_SLOTS; i++) {

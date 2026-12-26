@@ -239,6 +239,7 @@ function shouldYieldDrivingKey(e) {
 }
 window.addEventListener('keydown', (e) => {
   if (!handled.has(e.code) || shouldYieldDrivingKey(e)) return;
+  if (!e.repeat) closeHudPanel();
   keys[e.code] = true;
   e.preventDefault();
 });
@@ -429,6 +430,7 @@ let frameDt = 0;
 const headWorldL = new THREE.Vector3();
 const headWorldR = new THREE.Vector3();
 const headDirWorld = new THREE.Vector3();
+const headUpWorld = new THREE.Vector3();
 function applyMood(mood) {
   if (!MOODS[mood]) return;
   const immediate = currentMood === mood || reduceMotionQuery?.matches;
@@ -474,7 +476,9 @@ function updateNightLights() {
   if (!vehicle || !vehicle.headlights || vehicle.headlights.length < 2) return;
   vehicle.headlights[0].getWorldPosition(headWorldL);
   vehicle.headlights[1].getWorldPosition(headWorldR);
-  headDirWorld.set(Math.sin(heading), 0, Math.cos(heading));
+  // +Z follows the same smoothed terrain pitch as the chassis, including hills.
+  headDirWorld.set(0, 0, 1).transformDirection(car.matrixWorld);
+  headUpWorld.set(0, 1, 0).transformDirection(car.matrixWorld);
   // 起点前移到前保险杠：灯罩 Mesh 位于车头内侧，沿车头方向补上这段净空，
   // 光锥才不会从车门侧面起算、把车身两侧草地也圈进光晕。左右两灯各自保留。
   const bumperAhead = Math.max(0, spec.length / 2 - vehicle.headlights[0].position.z + 0.06);
@@ -484,7 +488,7 @@ function updateNightLights() {
   const target = headlightsOn ? MOODS[currentMood].headlight : 0;
   headlightBlend += (target - headlightBlend) * (1 - Math.exp(-6 * frameDt));
   updateNightLighting({
-    headL: headWorldL, headR: headWorldR, dir: headDirWorld, strength: headlightBlend
+    headL: headWorldL, headR: headWorldR, dir: headDirWorld, up: headUpWorld, strength: headlightBlend
   });
 }
 
@@ -1114,12 +1118,16 @@ const speedEl = document.querySelector('#speed');
 const gearEl = document.querySelector('#gear');
 const gaugeEl = document.querySelector('#gauge');
 const timelineBar = document.querySelector('#timelineBar');
+
+function closeHudPanel() {
+  document.querySelector('.drawer:popover-open')?.hidePopover();
+}
+
 const nodeCard = document.querySelector('#nodeCard');
 const nodeDateEl = document.querySelector('#nodeDate');
 const nodeTitleEl = document.querySelector('#nodeTitle');
 const nodeDescEl = document.querySelector('#nodeDesc');
 const nodeActions = document.querySelector('#nodeActions');
-const nodeHint = document.querySelector('#nodeHint');
 const modal = document.querySelector('#modal');
 const modalTitle = document.querySelector('#modalTitle');
 const modalFrame = document.querySelector('#modalFrame');
@@ -1232,10 +1240,9 @@ function updateNodeCard(node) {
   }
   nodeDateEl.textContent = node.date;
   const published = node.status === 'published';
-  nodeTitleEl.textContent = published ? `是否进入访问【${node.title}】？` : node.title;
-  nodeDescEl.textContent = node.description;
+  nodeTitleEl.textContent = node.title;
+  nodeDescEl.textContent = node.cardDescription ?? node.description;
   nodeActions.hidden = !published;
-  nodeHint.hidden = published;
   nodeCard.classList.add('is-visible');
 }
 
@@ -1318,6 +1325,7 @@ function updateNodeProximity(dt) {
 }
 
 function selectStation(node) {
+  closeHudPanel();
   if (modalOpen) return;
   // 重复点当前已到站的节点：不重播镜头、不重复出声。
   if (activeNode === node && showcaseNode === node && nodeCard.classList.contains('is-visible')) return;
@@ -1340,6 +1348,7 @@ function selectStation(node) {
 }
 
 function openPreview(node) {
+  closeHudPanel();
   if (!node || node.status !== 'published') return;
   // 窄屏不嵌入第三方桌面布局：390px 宽的弹窗装不下 500px 的站点，直接交给新标签页。
   if (window.matchMedia('(max-width: 640px)').matches) {
@@ -1515,7 +1524,7 @@ VEHICLES.forEach((v) => {
   btn.append(dot, text);
   btn.addEventListener('click', () => {
     switchVehicle(v.id);
-    vehicleHintEl.textContent = `已换上 ${getVehicleSpec(v.id).name} · 按 W 出发，或继续挑选`;
+    vehicleHintEl.textContent = `已换上 ${getVehicleSpec(v.id).name}`;
   });
   vehicleList.appendChild(btn);
 });
@@ -1531,6 +1540,7 @@ function updateVehicleHud() {
 }
 
 function openVehiclePicker(fromGarage) {
+  closeHudPanel();
   if (modalOpen || vehiclePickerOpen) return;
   pickerOpener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   vehiclePickerOpen = true;
@@ -1539,8 +1549,8 @@ function openVehiclePicker(fromGarage) {
   vehicleCard.classList.add('is-visible');
   setInertBackground(vehicleCard);
   vehicleHintEl.textContent = fromGarage
-    ? '已停入 GARAGE · 选一辆车，按 W 出发'
-    : '按 G 关闭 · 选一辆车直接换';
+    ? '已停入车库，选好座驾后即可继续驾驶'
+    : '选择车型即可换车';
   updateVehicleHud();
   const current = vehicleList.querySelector('.vehicle-option.is-active') || vehicleList.querySelector('.vehicle-option');
   if (current) focusWhenVisible(current, () => vehiclePickerOpen);

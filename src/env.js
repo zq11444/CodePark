@@ -5,6 +5,9 @@ import { TIMELINE_NODES } from './projects.js';
 import {
   GARAGE_X, GARAGE_Z, GARAGE_PAD_HALF_W, GARAGE_PAD_HALF_D, BOARD_BACK, BOARD_HALF_W
 } from './showcase.js';
+import { forestFloor } from './forest-floor.js';
+import { buildRiverbank } from './riverbank.js';
+import { paintRiver } from './river.js';
 import { skyMaterial } from './atmosphere.js';
 import { stylizeMaterial, getWindTime, MOODS, skyWeights, skyClock } from './stylize.js';
 import { getEnvironmentKit, createKitMaterial } from './environment-assets.js';
@@ -85,6 +88,7 @@ let mainRoadPlan = null;
 let gravelRoadPlan = null;
 let riverPlan = null;
 let riverWater = null;   // 河道水面动画状态：每帧由 updateRiverWater 推动真实顶点
+let forest = null;
 let terrainMesh = null;  // 静态 AO 烘焙目标：Terrain_Heightfield 的顶点色
 let terrainBaseColors = null;
 let horizonForestEntries = []; // 边界森林 AO 遮挡源（构建地形时收集）
@@ -270,7 +274,7 @@ function buildTerrain(renderer) {
     terrainGeo,
     new THREE.MeshStandardMaterial({
       color: 0xffffff, map: grassTex, roughness: 1, metalness: 0,
-      vertexColors: true, flatShading: true
+      vertexColors: true
     })
   );
   shadeMeadowGround(ground.material);
@@ -350,45 +354,18 @@ function farRidgeProfile(t) {
 }
 
 function buildFarRidgeMesh() {
-  const segments = 96;
-  const radii = [132, 146, 160, 176, 200];
-  const positions = [];
-  const colors = [];
-  const indices = [];
-  const baseColor = new THREE.Color(0x334942);
-  const crestColor = new THREE.Color(0x5d735c);
-  for (let rIndex = 0; rIndex < radii.length; rIndex++) {
-    const radius = radii[rIndex];
-    const t = (radius - radii[0]) / (radii[radii.length - 1] - radii[0]);
-    const factor = farRidgeProfile(t);
-    for (let s = 0; s < segments; s++) {
-      const angle = (s / segments) * Math.PI * 2;
-      const height = farRidgeHeight(angle) * factor;
-      positions.push(Math.cos(angle) * radius, -0.05 + height, Math.sin(angle) * radius);
-      const k = Math.min(1, height / 9);
-      const c = baseColor.clone().lerp(crestColor, 0.25 + k * 0.6);
-      colors.push(c.r, c.g, c.b);
-    }
-  }
-  for (let rIndex = 0; rIndex < radii.length - 1; rIndex++) {
-    for (let s = 0; s < segments; s++) {
-      const next = (s + 1) % segments;
-      const a = rIndex * segments + s;
-      const b = rIndex * segments + next;
-      const c = (rIndex + 1) * segments + s;
-      const d = (rIndex + 1) * segments + next;
-      indices.push(a, b, c, b, d, c);
-    }
-  }
+  forest = forestFloor(terrainMesh.geometry, GROUND_SIZE, riverPlan.visualSamples,
+    (radius, angle) => farRidgeHeight(angle) * farRidgeProfile((radius-132)/68));
   const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
-  geo.setIndex(indices);
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(forest.positions, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(forest.colors, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(forest.uvs, 2));
+  geo.setIndex(forest.indices);
   geo.computeVertexNormals();
-  const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({
-    color: 0xffffff, vertexColors: true, roughness: 1, metalness: 0, flatShading: true
-  }));
+  forest.joinNormals(geo.attributes.normal);
+  const mesh = new THREE.Mesh(geo, terrainMesh.material);
   mesh.name = 'Horizon_ForestRidge';
+  mesh.receiveShadow = true;
   scene.add(mesh);
 }
 
@@ -396,7 +373,9 @@ function buildForestHorizon() {
   buildFarRidgeMesh();
   const random = seededRandom(0x51f15e);
   const entries = [];
-  const pushTree = (x, z, y, scale, color, variant) => {
+  const pushTree = (x, z, scale, color, variant) => {
+    if (forest.bankDistance(x,z) < 5.65) return;
+    const y = forest.heightAt(x,z) - .055 * scale;
     entries.push({ x, z, y, scale, yaw: random() * Math.PI * 2, color, variant });
   };
 
@@ -415,19 +394,27 @@ function buildForestHorizon() {
   const boundaryGreens = [0x2c4a35, 0x35573d, 0x3e6143, 0x294333, 0x456a4c];
   for (const side of [-1, 1]) {
     for (let row = 0; row < 3; row++) {
-      const offset = LIMIT + 0.9 + row * 3.1;
-      for (let along = -108; along <= 108; along += 2.7 + random() * 0.8) {
+      const offset = LIMIT + 1.55 + row * 3.85;
+      for (let along = -offset; along <= offset; along += 3.1 + random() * 2.3) {
         if (random() < 0.08) continue;
-        const outward = side > 0 ? offset + random() * 1.2 : -(offset + random() * 1.2);
+        const outward = side * (offset + random() * 2.3);
         const cross = along + (random() - 0.5) * 2.0;
         for (const candidate of [{ x: outward, z: cross }, { x: cross, z: outward }]) {
           if (!boundaryAllowed(candidate.x, candidate.z)) continue;
-          const y = Math.abs(candidate.x) <= 89.5 && Math.abs(candidate.z) <= 89.5
-            ? getTerrainHeightAt(candidate.x, candidate.z) : 0;
-          pushTree(candidate.x, candidate.z, y, 1.1 + random() * 0.75,
+          pushTree(candidate.x, candidate.z, .94 + random() * .76,
             boundaryGreens[(random() * boundaryGreens.length) | 0], random() > 0.55 ? 1 : 0);
         }
       }
+    }
+  }
+
+  // 方形边界与环形远山之间补上错落的中景。远离行车范围，不注册碰撞。
+  for (let x=-143; x<144; x+=5.5) {
+    for (let z=-143; z<144; z+=5.5) {
+      const px=x+random()*4, pz=z+random()*4;
+      if (Math.max(Math.abs(px),Math.abs(pz)) < 99 || Math.hypot(px,pz)>146) continue;
+      if (random()<.09) continue;
+      pushTree(px,pz,1.14+random()*1.13,boundaryGreens[Math.floor(random()*boundaryGreens.length)],random()>.5?1:0);
     }
   }
 
@@ -436,11 +423,9 @@ function buildForestHorizon() {
   for (let k = 0; k < 430; k++) {
     const angle = random() * Math.PI * 2;
     const radius = 138 + random() * 52;
-    const t = (radius - 132) / 68;
-    const y = -0.05 + farRidgeHeight(angle) * farRidgeProfile(t);
     const color = new THREE.Color(farGreens[(random() * farGreens.length) | 0]);
     color.lerp(new THREE.Color(0x7e9185), 0.16 + random() * 0.18);
-    pushTree(Math.cos(angle) * radius, Math.sin(angle) * radius, y, 1.7 + random() * 1.1, color.getHex(), random() > 0.5 ? 1 : 0);
+    pushTree(Math.cos(angle) * radius, Math.sin(angle) * radius, 1.7 + random() * 1.1, color.getHex(), random() > 0.5 ? 1 : 0);
   }
   // 让林冠继续向远处延伸一层，补足天际线边缘。
   for (let k = 0; k < 170; k++) {
@@ -448,7 +433,7 @@ function buildForestHorizon() {
     const radius = 202 + random() * 52;
     const color = new THREE.Color(farGreens[(random() * farGreens.length) | 0]);
     color.lerp(new THREE.Color(0x8b9b90), 0.38 + random() * 0.12);
-    pushTree(Math.cos(angle) * radius, Math.sin(angle) * radius, 0, 1.1 + random() * 0.7, color.getHex(), random() > 0.5 ? 1 : 0);
+    pushTree(Math.cos(angle) * radius, Math.sin(angle) * radius, 1.1 + random() * 0.7, color.getHex(), random() > 0.5 ? 1 : 0);
   }
 
   // 视觉延长段两岸的松林：把水面逐渐夹进林带，并挡住远端的山脊交界。
@@ -472,11 +457,10 @@ function buildForestHorizon() {
         const nz = tx;
         for (const side of [-1, 1]) {
           if (random() < 0.18) continue;
-          const lateral = side * (10.5 + random() * 6.5);
+          const lateral = side * (5.8 + random() * 3.3);
           pushTree(
             sample.x + nx * lateral,
             sample.z + nz * lateral,
-            0.01,
             1.1 + random() * 0.9,
             boundaryGreens[(random() * boundaryGreens.length) | 0],
             random() > 0.5 ? 1 : 0
@@ -490,7 +474,7 @@ function buildForestHorizon() {
   horizonForestEntries = entries
     .filter((entry) => Math.abs(entry.x) <= 90 && Math.abs(entry.z) <= 90)
     .map((entry) => ({ x: entry.x, z: entry.z, scale: entry.scale }));
-  if (buildOrchardHorizon(scene, entries)) return;
+  if (buildOrchardHorizon(scene, entries, forest)) return;
   const coniferVariants = [
     buildConiferGeometry([
       { y: 0.0, h: 2.2, r: 1.05 }, { y: 1.0, h: 2.05, r: 0.78 }, { y: 2.0, h: 2.25, r: 0.52 }
@@ -542,7 +526,7 @@ export function bakeStaticVertexAO() {
   const colorArray = geometry.attributes.color;
   const base = terrainBaseColors;
   const GRID = 121; // buildTerrain: SEGMENTS=120 → 121×121 顶点
-  const occluders = [];
+  const occluders = [...(riverWater?.bankOccluders ?? [])];
   let nearTreeCount = 0;
   let boundaryForestCount = 0;
   let rockCount = 0;
@@ -1227,12 +1211,10 @@ function addRoadPad(x, z, radius, material, name, y = 0.026) {
 export function buildTimelineRoad(renderer) {
   if (!mainRoadPlan || !gravelRoadPlan) return null;
   const mainMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff, vertexColors: true, roughness: 0.97, metalness: 0.02,
-    flatShading: true
+    color: 0xffffff, vertexColors: true, roughness: 0.97, metalness: 0.02
   });
   const gravelMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff, vertexColors: true, roughness: 1.0, metalness: 0,
-    flatShading: true
+    color: 0xffffff, vertexColors: true, roughness: 1.0, metalness: 0
   });
   buildRoadRibbon(mainRoadPlan.samples, () => mainRoadSections(), mainMat, 'MainRoad_Ribbon', { grain: 0.035 });
   buildRoadRibbon(gravelRoadPlan.samples, (sample, index) => gravelRoadSections(sample, index), gravelMat, 'GravelRoad_Ribbon', { grain: 0.28 });
@@ -1324,108 +1306,15 @@ function buildRiverBed() {
   return mesh;
 }
 
-// 地图外的视觉延长段没有高度场河岸，需要补一圈低多边形草土岸，
-// 否则加宽的河道会像一条悬在草地背景上的水带。
-function buildRiverEndBanks() {
-  if (!riverPlan || !riverPlan.visualSamples || !riverPlan.visualCore) return null;
-  const core = riverPlan.visualCore;
-  const extensionRows = riverPlan.visualExtensionRows || 0;
-  const allSamples = riverPlan.visualSamples;
-  const leftExtension = allSamples.slice(0, extensionRows);
-  const rightExtension = allSamples.slice(extensionRows + core.length);
-  const half = GROUND_SIZE / 2;
-  const leftCore = core.filter((sample) => sample.x <= -half);
-  const rightCore = core.filter((sample) => sample.x >= half);
-  const bankRuns = [
-    [...leftExtension, ...leftCore],
-    [...rightCore, ...rightExtension]
-  ];
-  // 宽缓的远景河谷坡面：内缘与主河道岸顶同高，向外逐渐回落到背景平面。
-  // 最外列高度 = 背景平面的 -0.03m，并使用相同的世界 UV，使贴图与背景无缝衔接。
-  const heights = [0.30, 0.18, 0.06, -0.01, -0.03];
-  const bankTones = [
-    [0.72, 0.74, 0.57],
-    [0.84, 0.86, 0.70],
-    [0.94, 0.95, 0.86],
-    [1, 1, 1],
-    [1, 1, 1]
-  ];
-  const banks = [
-    { lateral: [-4.75, -6.5, -10.0, -16.0, -26.0] },
-    { lateral: [4.75, 6.5, 10.0, 16.0, 26.0] }
-  ];
-  const terrainMap = terrainMesh && terrainMesh.material ? terrainMesh.material.map : null;
-  const positions = [];
-  const colors = [];
-  const uvs = [];
-  const indices = [];
-  for (const run of bankRuns) {
-    if (run.length < 2) continue;
-    for (const bank of banks) {
-      const base = positions.length / 3;
-      const cols = bank.lateral.length;
-      for (let row = 0; row < run.length; row++) {
-        const sample = run[row];
-        const prev = run[Math.max(0, row - 1)];
-        const next = run[Math.min(run.length - 1, row + 1)];
-        let tx = next.x - prev.x;
-        let tz = next.z - prev.z;
-        const len = Math.hypot(tx, tz) || 1;
-        tx /= len; tz /= len;
-        const nx = -tz;
-        const nz = tx;
-        for (let c = 0; c < cols; c++) {
-          const x = sample.x + nx * bank.lateral[c];
-          const z = sample.z + nz * bank.lateral[c];
-          const shade = 0.94 + 0.06 * Math.sin(row * 1.71 + c * 2.13);
-          positions.push(x, heights[c], z);
-          colors.push(
-            bankTones[c][0] * shade,
-            bankTones[c][1] * shade,
-            bankTones[c][2] * shade
-          );
-          uvs.push((x + 310) / 620, 1 - (z + 310) / 620);
-        }
-      }
-      for (let row = 0; row < run.length - 1; row++) {
-        for (let c = 0; c < cols - 1; c++) {
-          const a = base + row * cols + c;
-          const b = a + 1;
-          const d = a + cols;
-          const e = d + 1;
-          indices.push(a, d, b, b, d, e);
-        }
-      }
-    }
-  }
-  const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
-  geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-  geometry.setIndex(indices);
-  geometry.computeVertexNormals();
-  const material = stylizeMaterial(new THREE.MeshStandardMaterial({
-    color: 0xffffff, map: terrainMap, vertexColors: true, roughness: 1, metalness: 0,
-    flatShading: true, side: THREE.DoubleSide
-  }));
-  const mesh = new THREE.Mesh(geometry, material);
-  mesh.name = 'River_EndBanks';
-  mesh.receiveShadow = true;
-  scene.add(mesh);
-  return mesh;
-}
-
 function buildRiver(renderer) {
   if (!riverPlan) return null;
   const samples = riverPlan.samples;
-  // 低面数但真实建模的河道水面：非索引三角面 + 每面颜色，后续由 updateRiverWater
-  // 每帧直接改写顶点高度/颜色，让波峰沿河道方向推进，而不是一张静态多边形图。
   const meshSamples = riverPlan.visualSamples;
   const widthDivisions = 4;
   const rowSpacing = riverPlan.visualRowSpacing || 1.79;
-  const deep = new THREE.Color(0x2f6673);
-  const shallow = new THREE.Color(0x79b4a6);
-  const grid = meshSamples.map((sample, row) => {
+  const positions = [], uvs = [], indices = [];
+  const colCount = widthDivisions + 1;
+  meshSamples.forEach((sample, row) => {
     const prev = meshSamples[Math.max(0, row - 1)];
     const next = meshSamples[Math.min(meshSamples.length - 1, row + 1)];
     let tx = next.x - prev.x;
@@ -1441,103 +1330,46 @@ function buildRiver(renderer) {
       Math.min(row, meshSamples.length - 1 - row) * rowSpacing
     );
     const width = RIVER_VISUAL_HALF_WIDTH * endTaper;
-    const cells = [];
     for (let c = 0; c <= widthDivisions; c++) {
-      const t = c / widthDivisions * 2 - 1;
-      cells.push({
-        x: sample.x + nx * t * width,
-        y: RIVER_SPEC.waterY,
-        z: sample.z + nz * t * width,
-        t
-      });
+      const lateral = (c / widthDivisions * 2 - 1) * width;
+      positions.push(sample.x + nx * lateral, RIVER_SPEC.waterY, sample.z + nz * lateral);
+      // 米制河道坐标，让碎波沿弯道移动，避免世界坐标投影横切河岸。
+      uvs.push(row * rowSpacing, lateral);
+      if (row && c) {
+        const a = (row - 1) * colCount + c - 1;
+        const d = a + colCount;
+        indices.push(a, a + 1, d, a + 1, d + 1, d);
+      }
     }
-    return cells;
   });
-  const positions = [];
-  const colors = [];
-  const vertexMeta = []; // 每个顶点保存 (row, col)，更新时用同一函数保证共享边不裂缝
-  const faces = [];      // 每个三角面的基础色与流动采样坐标
-  const pushVertex = (cell, row, col, color) => {
-    positions.push(cell.x, RIVER_SPEC.waterY, cell.z);
-    colors.push(color.r, color.g, color.b);
-    vertexMeta.push(row, col);
-  };
-  const pushTriangle = (a, ar, ac, b, br, bc, c, cr, cc, faceColor, row, s) => {
-    pushVertex(a, ar, ac, faceColor);
-    pushVertex(b, br, bc, faceColor);
-    pushVertex(c, cr, cc, faceColor);
-    faces.push({ base: faceColor.clone(), row, s });
-  };
-  const faceColorFor = (cells) => {
-    const mix = Math.min(1, cells.reduce((sum, cell) => sum + Math.abs(cell.t), 0) / cells.length * 0.85);
-    return shallow.clone().lerp(deep, mix);
-  };
-  const rowCount = grid.length;
-  const colCount = widthDivisions + 1;
-  for (let row = 0; row < rowCount - 1; row++) {
-    for (let c = 0; c < widthDivisions; c++) {
-      const p00 = grid[row][c];
-      const p01 = grid[row][c + 1];
-      const p10 = grid[row + 1][c];
-      const p11 = grid[row + 1][c + 1];
-      const s = (c + 0.5) / widthDivisions * 2 - 1;
-      const faceA = faceColorFor([p00, p01, p10]);
-      const faceB = faceColorFor([p01, p11, p10]);
-      // 与旧索引绕序保持一致：a-b-d / b-e-d；非索引顶点分别记录 row/col。
-      pushTriangle(p00, row, c, p01, row, c + 1, p10, row + 1, c, faceA, row, s);
-      pushTriangle(p01, row, c + 1, p11, row + 1, c + 1, p10, row + 1, c, faceB, row, s);
-    }
-  }
   const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geo.setIndex(indices);
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3).setUsage(THREE.DynamicDrawUsage));
+  geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(positions.length), 3).setUsage(THREE.DynamicDrawUsage));
   geo.computeVertexNormals();
   const waterMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff, vertexColors: true, transparent: true, opacity: 0.82,
-    roughness: 0.58, metalness: 0, side: THREE.DoubleSide, depthWrite: false,
-    flatShading: true
+    vertexColors: true, transparent: true, opacity: 0.82,
+    side: THREE.DoubleSide, depthWrite: false
   });
-  const stylizedMat = stylizeMaterial(waterMat);
-  const stylizedCompile = stylizedMat.onBeforeCompile;
-  const stylizedCacheKey = stylizedMat.customProgramCacheKey;
-  stylizedMat.onBeforeCompile = (shader) => {
-    stylizedCompile(shader);
-    shader.uniforms.uTime = { value: getWindTime() };
-    waterMat.userData.waveUniform = shader.uniforms.uTime;
-    shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying vec2 vRiverLocal;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvRiverLocal = position.xz;');
-    shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\nuniform float uTime;\nvarying vec2 vRiverLocal;')
-      .replace('#include <color_fragment>', `#include <color_fragment>
-float riverWave = sin(vRiverLocal.x * 1.45 + vRiverLocal.y * 2.1 - uTime * 1.35);
-float riverGlint = smoothstep(0.78, 1.0, riverWave) * 0.07;
-diffuseColor.rgb += vec3(0.66, 0.86, 0.83) * riverGlint;`);
-  };
-  stylizedMat.customProgramCacheKey = () => `${stylizedCacheKey()}:river-water-v1`;
-  waterMat.userData.waveUniform = null;
-  const water = new THREE.Mesh(geo, stylizedMat);
+  paintRiver(stylizeMaterial(waterMat), forest.heightAt, GROUND_SIZE + 2 * RIVER_VISUAL_EXTENSION, meshSamples, RIVER_VISUAL_HALF_WIDTH);
+  const water = new THREE.Mesh(geo, waterMat);
   water.name = 'River_LowPoly';
   water.renderOrder = 3;
-  water.frustumCulled = false; // 顶点每帧起伏，避免静态包围球误裁剪
-  water.onBeforeRender = () => {
-    if (waterMat.userData.waveUniform) waterMat.userData.waveUniform.value = getWindTime();
-  };
+  geo.computeBoundingSphere();
+  geo.boundingSphere.radius += RIVER_WAVE.a1 + RIVER_WAVE.a2 + RIVER_WAVE.a3;
   scene.add(water);
   riverWater = {
     mesh: water,
     geometry: geo,
     positionAttr: geo.attributes.position,
     colorAttr: geo.attributes.color,
-    positions,
-    colors,
-    vertexMeta,
-    faces,
-    rowCount,
+    rowCount: meshSamples.length,
     colCount,
     riverLength: riverPlan.visualLength,
     rowSpacing: riverPlan.visualRowSpacing
   };
+  riverWater.updateBank = buildRiverbank(scene, forest.heightAt, GROUND_SIZE, riverWater, seededRandom(0xbad5eed));
   updateRiverWater(getWindTime());
 
   // 河流是景观边界：沿岸布一圈静态圆碰撞，车辆不能涉水，也不影响地图其余二维碰撞结构。
@@ -1547,16 +1379,10 @@ diffuseColor.rgb += vec3(0.66, 0.86, 0.83) * riverGlint;`);
   return water;
 }
 
-// 河道水面每帧的真实几何动画：
-//  - 顶点高度使用沿河道弧长传播的行波，波峰真的从上游移动到下游；
-//  - 面颜色按面片真实高度计算 crest/trough，叠加流动亮斑与泡沫；
-//  - 当前约 2496 个顶点、832 个三角面，只在 CPU 上更新；不新增 draw call，不影响碰撞/地形。
+// 索引网格上的相邻面共享波形和色调，每个交点每帧只计算一次。
 function updateRiverWater(time = 0) {
   if (!riverWater) return;
-  const {
-    positionAttr, colorAttr, vertexMeta, faces, colCount, riverLength, rowSpacing
-  } = riverWater;
-  // Float32BufferAttribute 会复制一份 Float32Array；必须写回属性自己的 array，而不是建网格时的临时数组。
+  const { positionAttr, colorAttr, colCount, riverLength, rowSpacing } = riverWater;
   const posArray = positionAttr.array;
   const colArray = colorAttr.array;
   const cols = Math.max(1, colCount - 1);
@@ -1566,9 +1392,9 @@ function updateRiverWater(time = 0) {
   const omega1 = k1 * RIVER_WAVE.speed1;
   const omega2 = k2 * RIVER_WAVE.speed2;
   const amplitudeSum = RIVER_WAVE.a1 + RIVER_WAVE.a2 + RIVER_WAVE.a3;
-  for (let v = 0; v < vertexMeta.length / 2; v++) {
-    const row = vertexMeta[v * 2];
-    const col = vertexMeta[v * 2 + 1];
+  for (let v = 0; v < positionAttr.count; v++) {
+    const row = Math.floor(v / colCount);
+    const col = v % colCount;
     const along = row * rowSpacing;
     const lateral = col / cols * 2 - 1;
     // 中央波幅按满幅传播，两岸按 bankEdgeFactor=0.55 衰减，避免波峰漫过岸顶。
@@ -1578,32 +1404,17 @@ function updateRiverWater(time = 0) {
       RIVER_WAVE.a2 * Math.sin(k2 * along - omega2 * time + lateral * 2.7) +
       RIVER_WAVE.a3 * Math.cos(lateral * 4.2 - time * RIVER_WAVE.crossSpeed)
     );
-  }
-  for (let f = 0; f < faces.length; f++) {
-    const face = faces[f];
-    const baseIndex = f * 9;
-    // 按面片真实平均高度算 foam crest：高波峰出现浅色泡沫，深波谷压暗。
-    const faceHeight = (
-      posArray[baseIndex + 1] + posArray[baseIndex + 4] + posArray[baseIndex + 7]
-    ) / 3;
-    const heightNorm = (faceHeight - RIVER_SPEC.waterY) / amplitudeSum;
+    const heightNorm = (posArray[v * 3 + 1] - RIVER_SPEC.waterY) / amplitudeSum;
     const crest = smoothstep(0.12, 0.72, heightNorm);
     const trough = 1 - smoothstep(-0.68, -0.12, heightNorm);
-    const along = face.row * rowSpacing;
-    const flow = 0.5 + 0.5 * Math.sin(along * 0.55 - time * 2.0 + face.s * 2.2);
-    const sparkle = Math.pow(0.5 + 0.5 * Math.sin(along * 1.15 + face.s * 3.4 - time * 2.8), 3);
-    const shade = (0.86 + 0.18 * flow + 0.10 * sparkle + 0.06 * crest) * (1 - trough * 0.16);
-    const foam = crest * 0.22;
-    for (let k = 0; k < 3; k++) {
-      const index = baseIndex + k * 3;
-      colArray[index] = Math.min(1, face.base.r * shade + foam * 0.72);
-      colArray[index + 1] = Math.min(1, face.base.g * shade + foam * 0.88);
-      colArray[index + 2] = Math.min(1, face.base.b * shade + foam * 0.82);
-    }
+    colArray[v * 3] = .012 + .028 * crest;
+    colArray[v * 3 + 1] = .29 + .12 * crest - .08 * trough;
+    colArray[v * 3 + 2] = .45 + .11 * crest - .06 * trough;
   }
   positionAttr.needsUpdate = true;
   colorAttr.needsUpdate = true;
   riverWater.geometry.computeVertexNormals();
+  riverWater.updateBank();
 }
 
 // 便于验收/调参的只读河道统计（不参与渲染）。
@@ -1619,7 +1430,7 @@ export function getRiverDebugInfo() {
   const amplitudeSum = RIVER_WAVE.a1 + RIVER_WAVE.a2 + RIVER_WAVE.a3;
   return {
     vertices: riverWater.positionAttr.count,
-    faces: riverWater.faces.length,
+    faces: riverWater.geometry.index.count / 3,
     rows: riverWater.rowCount,
     columns: riverWater.colCount,
     rowSpacing: riverWater.rowSpacing,
@@ -2625,7 +2436,6 @@ export function buildEnvironment(ctx) {
   buildTerrain(ctx.renderer);
   buildTimelineRoad(ctx.renderer);
   buildRiverBed();
-  buildRiverEndBanks();
   buildRiver(ctx.renderer);
   buildStartMarking(ctx.renderer);
   buildGroundDetails();

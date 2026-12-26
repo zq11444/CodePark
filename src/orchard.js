@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { detailUpdater, forestDetailRange } from './forest-detail.js';
 import { stylizeMaterial } from './stylize.js';
 
 let orchard = null;
@@ -81,7 +82,7 @@ function cards() {
       const start = pos.length/3;
       const c = Math.cos(angle), s = Math.sin(angle);
       for (const [u,v] of [[0,0],[1,0],[1,1],[0,1]]) {
-        const x = (u-.5)*width, y = (v-.5)*height;
+        const x = (u-.5)*width*(wood ? 1.44-.96*v : 1), y = (v-.5)*height;
         pos.push(...center);
         norm.push(...normal);
         colors.push(...rgb);
@@ -103,17 +104,20 @@ function cards() {
   };
 }
 
-function leafCards(geometry) {
+function leafCards(geometry, edge = false) {
   const {position,normal,color} = geometry.attributes;
   const rand = randomSource(494);
   const thin = matchMedia('(pointer: coarse)').matches;
   const quads = cards();
-  const n = new THREE.Vector3(), p = new THREE.Vector3();
+  const n = new THREE.Vector3(), p = new THREE.Vector3(), bias = new THREE.Vector3();
   for (let i=0; i<position.count; i++) {
     if (!geometry.attributes._leaf.getX(i) || (thin && i % 2)) continue;
     n.fromBufferAttribute(normal,i).normalize();
     p.fromBufferAttribute(position,i).addScaledVector(n,.054);
-    const size = (thin ? .52 : .42) + rand()*.37;
+    // Edge detail sits on the painted crown. Bias its emitter normals toward
+    // the same upward lighting as the crown to avoid a sudden dark underside.
+    if (edge) n.add(bias.set(.27*p.x, 1.42, .27*p.z)).normalize();
+    const size = ((thin ? .52 : .42) + rand()*.37) * (edge ? .81 : 1);
     const value = 1.06 + rand()*.48;
     quads.add(p.toArray(), n.toArray(),
       [color.getX(i)*value, color.getY(i)*value, color.getZ(i)*value],
@@ -124,7 +128,7 @@ function leafCards(geometry) {
 
 function distantCards(clusters) {
   const quads = cards();
-  quads.add([0,1.2,0],[0,1,0],[.087,.042,.021],.34,2.65,0,true);
+  quads.add([0,1.06,0],[0,1,0],[.19,.099,.05],.33,2.84,.045,true);
   for (const [x,y,z,w,h,r,g,b] of clusters) {
     const shade = .52 + .15*y;
     quads.add([x,y,z],[.22*x,1,.22*z],[r*shade,g*shade,b*shade],w*2.38,h*2.48,x*.14);
@@ -135,17 +139,23 @@ function distantCards(clusters) {
 // Keep a clear line of sight to the vehicle even when driving under a canopy.
 // The core still casts its full shadow. Dithering avoids transparency sorting.
 const focus = new THREE.Vector3();
+let updateEdge = null;
 export function updateTreeFocus(position) {
   focus.copy(position);
   focus.y += .85;
+  updateEdge?.(position);
 }
 
-function treeMaterial(mat) {
+function treeMaterial(mat, band) {
   stylizeMaterial(mat);
   const compile = mat.onBeforeCompile;
   mat.onBeforeCompile = shader => {
     compile(shader);
     shader.uniforms.uTreeFocus = { value: focus };
+    if (band) {
+      shader.uniforms.uEdgeRange = { value: band };
+      shader.vertexShader = 'uniform vec2 uEdgeRange;\n' + shader.vertexShader;
+    }
     shader.vertexShader = 'uniform vec3 uTreeFocus;\nvarying float vTreeFade;\n' +
       shader.vertexShader.replace('#include <begin_vertex>', /* glsl */ `
       #include <begin_vertex>
@@ -162,20 +172,21 @@ function treeMaterial(mat) {
       #include <clipping_planes_fragment>
       if (vTreeFade > .001) {
         float dither = fract(52.982 * fract(dot(gl_FragCoord.xy, vec2(.06711,.00584))));
-        if (dither < vTreeFade) discard;
+        if (dither < smoothstep(.0,.87,vTreeFade)) discard;
       }`);
   };
   mat.customProgramCacheKey = () => 'codepark-orchard-v1';
   return mat;
 }
 
-function brushMaterial(distant) {
+function brushMaterial(distant, band) {
   const mat = new THREE.MeshStandardMaterial({
     vertexColors: true, map: brushMap(distant), alphaTest: .50, roughness: 1
   });
   mat.defines.LEAF_BRUSH = 1;
   if (distant) mat.defines.FOREST_EDGE = 1;
-  return treeMaterial(mat);
+  if (band) mat.defines[distant ? 'EDGE_BASE' : 'EDGE_LEAVES'] = 1;
+  return treeMaterial(mat, band);
 }
 
 // Sharing the instance buffer keeps collision sway synchronized in both passes.
@@ -197,26 +208,111 @@ export function orchardMeshes(scene, count) {
   });
 }
 
-export function buildOrchardHorizon(scene, entries) {
-  if (!orchard) return false;
-  const material = brushMaterial(true);
+// Low shrubs hide the bare soil between trunks. Reuse the orchard brush atlas.
+function understory(scene, entries, floor, material) {
+  const random = randomSource(843);
+  const cardsMesh = cards();
+  for (const [x,y,z,size] of [[0,.65,0,1.8],[-.65,.4,.18,1.25],[.62,.48,-.2,1.35],[.16,.35,.59,1.3]]) {
+    cardsMesh.add([x,y,z],[x,1,z],[.14,.38,.08],size,size*.84,x*.4);
+  }
+  const shrubs = [];
+  for (const tree of entries) {
+    if (Math.max(Math.abs(tree.x),Math.abs(tree.z)) > 112) continue;
+    for (let j=0;j<3;j++) {
+      const x=tree.x+random()*4-2, z=tree.z+random()*4-2;
+      if (Math.max(Math.abs(x),Math.abs(z))<88.4 || floor.bankDistance(x,z)<5.1) continue;
+      shrubs.push({x,z,size:.36+random()*.9});
+    }
+  }
+  const mesh = new THREE.InstancedMesh(cardsMesh.finish(),material,shrubs.length);
+  mesh.name = 'Horizon_Understory';
   const dummy = new THREE.Object3D(), tint = new THREE.Color();
-  orchard.forEach(({clusters}, i) => {
+  shrubs.forEach(({x,z,size},i) => {
+    dummy.position.set(x,floor.heightAt(x,z)-.12*size,z);
+    dummy.scale.setScalar(size);
+    dummy.rotation.y = random()*6.28;
+    dummy.updateMatrix();
+    mesh.setMatrixAt(i,dummy.matrix);
+    mesh.setColorAt(i,tint.setRGB(.35+random()*.46,.42+random()*.5,.47+random()*.66));
+  });
+  mesh.receiveShadow = true;
+  scene.add(mesh);
+}
+
+// Keep the authored roots and branches, but do not draw a second solid canopy
+// through the painted one. The GLB emitter mask is independent of bark colour.
+function woodGeometry(geometry) {
+  const wood = new THREE.BufferGeometry();
+  const { position, normal, color, _leaf } = geometry.attributes;
+  for (const [key, attr] of Object.entries({position, normal, color})) wood.setAttribute(key, attr);
+  const indices = [];
+  const index = geometry.index;
+  for (let i = 0; i < (index ? index.count : position.count); i += 3) {
+    const a = index ? index.getX(i) : i;
+    if (_leaf.getX(a)) continue;
+    indices.push(a, index ? index.getX(i+1) : i+1, index ? index.getX(i+2) : i+2);
+  }
+  wood.setIndex(indices);
+  return wood;
+}
+
+export function buildOrchardHorizon(scene, entries, floor) {
+  updateEdge = null;
+  if (!orchard) return false;
+  const range = forestDetailRange(matchMedia('(pointer: coarse)').matches);
+  const band = new THREE.Vector2(range.inner, range.outer);
+  const base = brushMaterial(true, band);
+  const brush = brushMaterial(false, band);
+  const solid = new THREE.MeshStandardMaterial({vertexColors:true, roughness:1});
+  solid.defines.EDGE_WOOD = 1;
+  treeMaterial(solid, band);
+  const dummy = new THREE.Object3D();
+  const groups = orchard.map(({clusters, geometry}, i) => {
     const list = entries.filter((_, index) => index % orchard.length === i);
-    const mesh = new THREE.InstancedMesh(distantCards(clusters), material, list.length);
+    const mesh = new THREE.InstancedMesh(distantCards(clusters), base, list.length);
     mesh.name = 'Horizon_Orchard_' + i;
     mesh.frustumCulled = false;
+    const candidates = [];
     list.forEach(({x,y,z,yaw,scale,color}, j) => {
       dummy.position.set(x,y,z);
       dummy.rotation.y = yaw;
       dummy.scale.setScalar(scale);
       dummy.updateMatrix();
-      mesh.setMatrixAt(j,dummy.matrix);
-      tint.setHex(color);
       const depth = Math.min(1, Math.max(0,(Math.hypot(x,z)-110)/100));
-      mesh.setColorAt(j,tint.multiplyScalar(1.6).addScalar(.49-depth*.17));
+      const tint = new THREE.Color(color).multiplyScalar(1.6).addScalar(.49-depth*.17);
+      mesh.setMatrixAt(j,dummy.matrix);
+      mesh.setColorAt(j,tint);
+      if (Math.max(Math.abs(x),Math.abs(z)) < range.limit) {
+        candidates.push({x,z,matrix:dummy.matrix.clone(),tint,active:false});
+      }
     });
-    scene.add(mesh);
+    const wood = new THREE.InstancedMesh(woodGeometry(geometry), solid, candidates.length);
+    const leaves = new THREE.InstancedMesh(leafCards(geometry, true), brush, candidates.length);
+    wood.name = 'Edge_Wood_' + i;
+    leaves.name = 'Edge_Leaves_' + i;
+    wood.receiveShadow = leaves.receiveShadow = true;
+    wood.frustumCulled = leaves.frustumCulled = false;
+    wood.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    leaves.instanceMatrix = wood.instanceMatrix;
+    leaves.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(candidates.length*3),3)
+      .setUsage(THREE.DynamicDrawUsage);
+    wood.count = leaves.count = 0;
+    scene.add(mesh, wood, leaves);
+    return {candidates, wood, leaves};
   });
+  understory(scene, entries, floor, base);
+
+  updateEdge = detailUpdater(groups, range, ({candidates, wood, leaves}) => {
+    let count = 0;
+    for (const tree of candidates) {
+      if (!tree.active) continue;
+      wood.setMatrixAt(count, tree.matrix);
+      leaves.setColorAt(count++, tree.tint);
+    }
+    wood.count = leaves.count = count;
+    wood.instanceMatrix.needsUpdate = true;
+    leaves.instanceColor.needsUpdate = true;
+  });
+  updateEdge(focus);
   return true;
 }

@@ -1,3 +1,5 @@
+import { detailUpdater, forestDetailRange } from '../src/forest-detail.js';
+import { PLAY_LIMIT } from '../src/terrain.js';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
@@ -34,4 +36,36 @@ test('orchard exports rooted tree variants with matching distant crowns', () => 
       bytes.readFloatLE(offset + i * (view.byteStride || 4)));
     assert.deepEqual(new Set(values), new Set([0,1]));
   }
+});
+
+for (const coarse of [false, true]) {
+  test(`forest detail streams outside the visible blend on ${coarse ? 'touch' : 'desktop'}`, () => {
+    const range = forestDetailRange(coarse);
+    assert.ok(range.inner > 0 && range.outer > range.inner);
+    assert.ok(range.limit > PLAY_LIMIT + range.outer);
+    const tree = { x: 90, z: 0, active: false };
+    const changes = [];
+    let distance;
+    const update = detailUpdater([{candidates: [tree]}], range, () => changes.push(distance));
+    // Traverse both directions, including sub-stride motion at the old threshold.
+    const approach = Array.from({length: 201}, (_,i) => 24-i*.1);
+    for (distance of [...approach, ...approach.reverse()]) {
+      update({x: tree.x-distance, z: 0});
+      if (distance <= range.outer) assert.ok(tree.active);
+    }
+    assert.equal(changes.length, 2);
+    assert.ok(changes.every(d => d > range.outer));
+    assert.equal(tree.active, false);
+  });
+}
+
+test('dense forest detail has no order-based cap and clears on reset', () => {
+  const candidates = Array.from({length: 40}, (_,i) => ({x: 90+i*.05, z: 90, active: false}));
+  const sizes = [];
+  const update = detailUpdater([{candidates}], forestDetailRange(false), group => {
+    sizes.push(group.candidates.filter(tree => tree.active).length);
+  });
+  update({x: PLAY_LIMIT, z: PLAY_LIMIT});
+  update({x: 0, z: 0});
+  assert.deepEqual(sizes, [40, 0]);
 });
