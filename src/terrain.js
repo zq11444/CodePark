@@ -258,17 +258,26 @@ export function createTerrainField({
 }
 
 // Match the actual triangle split (a,c,b / b,c,d), including steep river banks.
+// Pass a reusable Vector3 to also sample the interpolated ground normal.
 export function terrainMeshSampler(geometry, size) {
   const pos = geometry.attributes.position;
+  const normals = geometry.attributes.normal;
   const row = Math.sqrt(pos.count);
   const step = (row - 1) / size;
-  return (x, z) => {
+  return (x, z, normal) => {
     const u = (x + size / 2) * step, v = (z + size / 2) * step;
     const i = Math.min(row - 2, Math.floor(u)), j = Math.min(row - 2, Math.floor(v));
     const s = u - i, t = v - j, a = j * row + i;
-    const b = pos.getY(a + 1), c = pos.getY(a + row);
-    return s + t <= 1
-      ? pos.getY(a) * (1 - s - t) + b * s + c * t
-      : pos.getY(a + row + 1) * (s + t - 1) + b * (1 - t) + c * (1 - s);
+    const lower = s + t <= 1;
+    const corner = lower ? a : a + row + 1, b = a + 1, c = a + row;
+    const wb = lower ? s : 1 - t, wc = lower ? t : 1 - s, wa = 1 - wb - wc;
+    if (normal) {
+      normal.set(
+        normals.getX(corner)*wa + normals.getX(b)*wb + normals.getX(c)*wc,
+        normals.getY(corner)*wa + normals.getY(b)*wb + normals.getY(c)*wc,
+        normals.getZ(corner)*wa + normals.getZ(b)*wb + normals.getZ(c)*wc
+      ).normalize();
+    }
+    return pos.getY(corner)*wa + pos.getY(b)*wb + pos.getY(c)*wc;
   };
 }

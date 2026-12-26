@@ -2,6 +2,7 @@
 import * as THREE from '../vendor/three.module.js';
 import { TIMELINE_NODES, SITE_TITLE } from '../src/projects.js';
 import { VEHICLES, getVehicleSpec, buildVehicle, collisionFromSpec } from '../src/vehicles.js';
+import { forestFloor } from '../src/forest-floor.js';
 import { baseTerrainHeight, createTerrainField } from '../src/terrain.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -420,15 +421,50 @@ check('distant mountain cones become forest ridge, boundary forest, air-wall gua
   /extensionRows = Math\.max\(1, Math\.ceil\(RIVER_VISUAL_EXTENSION \/ visualRowSpacing\)\)/.test(envSrc) &&
   /const visualSamples = \[\.\.\.leftExtension, \.\.\.visualCore, \.\.\.rightExtension\]/.test(envSrc) &&
   /const width = RIVER_VISUAL_HALF_WIDTH \* endTaper/.test(envSrc) &&
-  /function buildRiverEndBanks/.test(envSrc) && /mesh\.name = 'River_EndBanks'/.test(envSrc) &&
-  /lateral: \[-4\.75, -6\.5, -10\.0, -16\.0, -26\.0\]/.test(envSrc) &&
-  /lateral: \[4\.75, 6\.5, 10\.0, 16\.0, 26\.0\]/.test(envSrc) &&
-  /map: terrainMap, vertexColors: true/.test(envSrc) &&
-  /buildRiverEndBanks\(\);/.test(envSrc) &&
+  /forestFloor\(terrainMesh\.geometry, GROUND_SIZE, riverPlan\.visualSamples/.test(envSrc) &&
+  /paintRiver\(stylizeMaterial\(waterMat\), forest\.heightAt/.test(envSrc) &&
   riverBedHeightsMatch && riverBedLateralMatch && riverBedHalfWidth < riverWaterHalfWidth &&
   riverBedHighestWithJitter < riverLowestWater &&
   /function buildRiverBed/.test(envSrc) && /mesh\.name = 'River_Bed'/.test(envSrc) &&
   /registerStaticPedestal\(samples\[i\]\.x, samples\[i\]\.z, RIVER_SPEC\.collisionRadius, 'river'\)/.test(envSrc));
+// The old flat end-bank strips are now part of the same surface as the forest.
+{
+  const grid = new THREE.PlaneGeometry(180,180,120,120);
+  grid.rotateX(-Math.PI/2);
+  const pos = grid.attributes.position;
+  for (let i=0; i<pos.count; i++) pos.setY(i, 2+Math.sin(pos.getX(i)*.12)+Math.cos(pos.getZ(i)*.1));
+  const floor = forestFloor(grid,180,[{x:-142,z:-78},{x:142,z:-78}],()=>4);
+  grid.computeVertexNormals();
+  const ridge = new THREE.BufferGeometry();
+  ridge.setAttribute('position', new THREE.Float32BufferAttribute(floor.positions, 3));
+  ridge.setIndex(floor.indices);
+  ridge.computeVertexNormals();
+  floor.joinNormals(ridge.attributes.normal);
+  let smooth = true;
+  let seams = 0, aligned = true, grounded = true;
+  const coord = (i,k) => floor.positions[3*i+k];
+  for (let i=0; i<floor.positions.length/3; i++) {
+    const x=coord(i,0), z=coord(i,2);
+    if (Math.max(Math.abs(x),Math.abs(z))!==90) continue;
+    seams++;
+    aligned &&= Math.abs(coord(i,1)-(2+Math.sin(x*.12)+Math.cos(z*.1)))<1e-5;
+    const index = ((z+90)/1.5)*121 + (x+90)/1.5;
+    const n = new THREE.Vector3().fromBufferAttribute(grid.attributes.normal,index);
+    smooth &&= n.y > 0 && Math.abs(n.length()-1)<1e-6 &&
+      n.equals(new THREE.Vector3().fromBufferAttribute(ridge.attributes.normal,i));
+  }
+  for (let k=0; k<floor.indices.length; k+=3) {
+    const [a,b,c] = floor.indices.slice(k,k+3);
+    const avg = j => (coord(a,j)+coord(b,j)+coord(c,j))/3;
+    grounded &&= Math.abs(floor.heightAt(avg(0),avg(2))-avg(1))<1e-5;
+  }
+  check('forest floor joins all four terrain edges at their exact vertices',seams===480 && aligned);
+  check('forest and meadow have matching surface normals along the rim',smooth);
+  check('tree root heights follow the triangles of the forest floor',grounded);
+  check('both river outlets have submerged beds and raised banks beyond the map',
+    [-135,-115,-97,97,115,135].every(x => floor.heightAt(x,-78)<-.2 &&
+      floor.heightAt(x,-72)>.28 && floor.heightAt(x,-84)>.28));
+}
 check('tree crowns vary local rotation, offset and scale before batching',
   /crown\.position\.set\(/.test(envSrc) && /crown\.rotation\.y = Math\.random/.test(envSrc) &&
   /crown\.scale\.set\(/.test(envSrc));
@@ -930,11 +966,14 @@ check('headlight and streetlight illumination is computed per pixel from world p
   /uniform vec3  uHeadlightDir;/.test(stylizeSrc) &&
   /uniform float uHeadlightStrength;/.test(stylizeSrc) &&
   /uniform vec4  uLamps\[ 12 \];/.test(stylizeSrc) &&
-  /smoothstep\( 0\.68, 0\.96, dot\( normalize\( dL\.xz/.test(stylizeSrc) &&
-  /pow\( max\( 0\.0, 1\.0 - rL \/ 22\.0 \), 1\.8 \)/.test(stylizeSrc) &&
-  /vec3\( 1\.0, 0\.92, 0\.76 \)/.test(stylizeSrc) &&
-  /1\.0 - r \/ 9\.5/.test(stylizeSrc) &&
-  /vec3\( 1\.0, 0\.72, 0\.40 \)/.test(stylizeSrc) &&
+  /headlamp\(vStylWorldPos - uHeadlightPosL/.test(stylizeSrc) &&
+  /headlamp\(vStylWorldPos - uHeadlightPosR/.test(stylizeSrc) &&
+  /dot\(delta, uHeadlightDir\)/.test(stylizeSrc) &&
+  /dot\(delta, uHeadlightUp\)/.test(stylizeSrc) &&
+  /dot\(normalWS, -delta\)/.test(stylizeSrc) &&
+  /lamp.xyz - vStylWorldPos/.test(stylizeSrc) &&
+  /headDirWorld\.set\(0, 0, 1\)\.transformDirection\(car\.matrixWorld\)/.test(mainSrc) &&
+  /headUpWorld\.set\(0, 1, 0\)\.transformDirection\(car\.matrixWorld\)/.test(mainSrc) &&
   /export function updateNightLighting\(state\)/.test(stylizeSrc));
 check('no ground/air light decals remain in vehicles, env or main',
   !/makeLampGlowTexture|spotMat|glow\.visible|PlaneGeometry\(3\.4, 3\.4\)/.test(envSrc) &&
@@ -981,7 +1020,8 @@ check('switching back to sunset fully restores the refined uniform values',
 moodApi.updateNightLighting({
   headL: new THREE.Vector3(-0.8, 1.2, 2.0),
   headR: new THREE.Vector3(0.8, 1.2, 2.0),
-  dir: new THREE.Vector3(0, 0, 1),
+  dir: new THREE.Vector3(0, 0.6, 0.8),
+  up: new THREE.Vector3(0, 0.8, -0.6),
   lamps: [{ x: 4, y: 4, z: -2, w: 1 }]
 });
 const nightProbeMat = new THREE.MeshStandardMaterial();
@@ -997,6 +1037,8 @@ check('night-light uniforms are shared into every stylized material',
   nightShader.uniforms.uHeadlightStrength.value === 0.25 &&
   nightShader.uniforms.uHeadlightPosL.value.x === -0.8 &&
   nightShader.uniforms.uHeadlightPosR.value.x === 0.8 &&
+  nightShader.uniforms.uHeadlightDir.value.y === 0.6 &&
+  nightShader.uniforms.uHeadlightUp.value.z === -0.6 &&
   nightShader.uniforms.uLamps.value[0].w === 1 &&
   nightShader.uniforms.uLamps.value[11].w === 0 &&
   nightShader.fragmentShader.includes('uniform vec4  uLamps[ 12 ];') &&

@@ -27,6 +27,7 @@ export const TIMELINE_NODES = [
   {
     date: '2026.11.26',
     title: '灯的拾石记',
+    cardDescription: 'ZQ 的个人博客',
     description: '驶入停车区，按 E 或点击按钮访问 ZQ 的博客「灯的拾石记」',
     url: 'https://zengqing.icu/',
     // 放一张 16:10 的博客截图到 assets/blog-preview.png 即可自动显示在 3D 展板上；

@@ -19,15 +19,25 @@
   <body>
     <main class="sr-only">
       <h1>CODEPARK · 3D 互动驾驶</h1>
-      <p>一个可以驾驶小车游览的低多边形园区。用顶部时间轴选择一站，或把车开进停车框；到站后可以打开项目。键盘可用 WASD 或方向键驾驶、Space 刹车、L 车灯、T 昼夜、M 声音、G 换车。</p>
+      <p>一个可以驾驶小车游览的低多边形园区。用左上角项目菜单选择一站，或把车开进停车框；到站后可以打开项目。键盘可用 WASD 或方向键驾驶、Space 刹车、L 车灯、T 昼夜、M 声音、G 换车。</p>
     </main>
     <canvas id="scene" role="img" aria-label="CODEPARK 3D 园区：低多边形公园里的公路、展板与红色小车"></canvas>
 
-    <!-- 顶部时间轴进度条：点击节点可平滑传送到对应停车区 -->
-    <nav class="timeline-bar" id="timelineBar" aria-label="时间轴导航"></nav>
+    <button class="route glass" type="button" popovertarget="projects" aria-label="CODEPARK 项目">
+      <svg width="32" height="26" viewBox="0 0 32 26" aria-hidden="true">
+        <circle cx="22" cy="7" r="5" fill="#ffbd65"/>
+        <path fill="#fcf7df" d="M0 19 11 4l7 10 5-5 9 10Q20 15 0 19"/>
+        <path fill="#a6ddbc" d="M0 21Q13 17 32 20L32 23Q22 19 0 24"/>
+      </svg>
+      <b>CODEPARK</b><span>项目</span>
+      <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="m3 6 5 5 5-5" fill="none" stroke="currentColor" stroke-width="2"/></svg>
+    </button>
+    <section class="drawer" id="projects" popover aria-label="项目列表">
+      <h2>CODEPARK <em>TIMELINE</em></h2>
+      <nav id="timelineBar" aria-label="时间轴导航"></nav>
+    </section>
 
-    <!-- 右上角：车灯开关 + 昼夜氛围 + 静音开关（不影响时间轴） -->
-    <div class="top-tools">
+    <div class="top-tools glass">
       <button class="light-toggle" id="btnLight" type="button" aria-label="车灯" aria-pressed="true">
         <span class="light-toggle__icon" aria-hidden="true">
           <svg viewBox="0 0 24 24" focusable="false">
@@ -44,8 +54,11 @@
             <circle cx="12" cy="12" r="3.5" />
             <path d="M12 2.8v2.1M12 19.1v2.1M2.8 12h2.1M19.1 12h2.1M5.5 5.5l1.5 1.5M17 17l1.5 1.5M18.5 5.5L17 7M7 17l-1.5 1.5" />
           </svg>
+          <svg class="icon-sunset" viewBox="0 0 24 24" focusable="false">
+            <path d="M2 16h20M6 20h12M7 16a5 5 0 0 1 10 0M12 4v3M4 7l2 2M20 7l-2 2"/>
+          </svg>
           <svg class="icon-moon" viewBox="0 0 24 24" focusable="false">
-            <path d="M15.8 16.8A7 7 0 0 1 7.2 8.2a7 7 0 1 0 8.6 8.6Z" />
+            <path d="M21 14A9 9 0 0 1 10 3a9 9 0 1 0 11 11Z" />
           </svg>
         </span>
         <span class="mood-toggle__label">傍晚</span>
@@ -64,39 +77,29 @@
       </button>
     </div>
 
-    <!-- 极简操作提示 -->
-    <div class="hud">
-      <div class="hud__title">
-        <span class="hud__dot"></span>
-        CODEPARK <em>TIMELINE</em>
-      </div>
-      <div class="hud__row hud__row--keyboard">
-        <span class="hud__keys"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></span>
-        <span class="hud__label">移动 / 转向</span>
-      </div>
-      <div class="hud__row hud__row--keyboard">
-        <span class="hud__keys"><kbd>↑</kbd><kbd>↓</kbd><kbd>←</kbd><kbd>→</kbd></span>
-        <span class="hud__label">方向键同样可用</span>
-      </div>
-      <div class="hud__row hud__row--keyboard">
-        <span class="hud__keys"><kbd class="kbd--wide">Space</kbd></span>
-        <span class="hud__label">刹车</span>
-      </div>
-      <div class="hud__row hud__row--keyboard">
-        <span class="hud__keys"><kbd>L</kbd></span>
-        <span class="hud__label">车灯开关</span>
-      </div>
-      <div class="hud__row hud__row--touch">
-        <p class="hud__touch">
-          <span>左摇杆转向 · 按住<span class="hud__touch-keep">「油门」出发</span></span>
-          <span>到站后点<span class="hud__touch-keep">「交互」查看项目</span></span>
-        </p>
-      </div>
-      <div class="hud__row hud__row--garage">
-        <button class="hud__garage" id="btnGarage" type="button">换车 <kbd>G</kbd></button>
-        <span class="hud__label">或开进 GARAGE 车库</span>
-      </div>
+    <div class="quick glass">
+      <button class="hud__garage" id="btnGarage" type="button" aria-label="换车 (G)">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 10 2-5h12l2 5M3 10h18v8H3zM5 18v2m14-2v2M6 14h2m8 0h2"/></svg>
+        <span>换车</span>
+      </button>
+      <button type="button" popovertarget="guide" aria-label="操作说明">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9 9a3 3 0 1 1 4 3c-1 .4-1 1-1 2m0 3h.01"/></svg>
+        <span>操作</span>
+      </button>
     </div>
+    <section class="drawer" id="guide" popover aria-label="操作说明">
+      <h2>驾驶指南</h2>
+      <div class="hud__row--keyboard">
+        <p>驾驶与转向 <kbd>WASD / 方向键</kbd></p>
+        <p>刹车 <kbd>Space</kbd></p>
+        <p>换车 <kbd>G</kbd></p>
+        <p>车灯 / 昼夜 / 声音 <kbd>L / T / M</kbd></p>
+        <p>查看项目 <kbd>E</kbd></p>
+        <p>重置位置 <kbd>R</kbd></p>
+      </div>
+      <div class="hud__row--touch">拖动左侧摇杆转向，按住右侧油门前进，按刹车减速。</div>
+      <small>从左上角选择项目，或直接开进停车框。</small>
+    </section>
 
     <!-- 触屏 / 窄屏虚拟摇杆：左转向 + 右油门刹车 + 交互 -->
     <div class="touch-ui" id="touchUI" aria-hidden="true">
@@ -108,7 +111,7 @@
       <div class="touch-actions">
         <button class="touch-btn touch-btn--go" id="touchThrottle" type="button">油门</button>
         <button class="touch-btn touch-btn--brake" id="touchBrake" type="button">刹车</button>
-        <button class="touch-btn touch-btn--act" id="touchAction" type="button">交互</button>
+        <button class="touch-btn touch-btn--act" id="touchAction" disabled type="button">交互</button>
       </div>
     </div>
 
@@ -122,23 +125,10 @@
     </div>
 
     <!-- 行车仪表 -->
-    <div class="gauge" id="gauge" aria-hidden="true">
-      <svg class="gauge__dial" viewBox="0 0 160 160" aria-hidden="true" focusable="false">
-        <defs>
-          <linearGradient id="gaugeGradient" x1="0" y1="0" x2="1" y2="1">
-            <stop offset="0" stop-color="#ffd17d" />
-            <stop offset="1" stop-color="#ff6a3b" />
-          </linearGradient>
-        </defs>
-        <path class="gauge__ticks" d="M46.06 113.94A48 48 0 1 1 113.94 113.94" pathLength="100" />
-        <path class="gauge__track" d="M38.99 121.01A58 58 0 1 1 121.01 121.01" pathLength="100" />
-        <path class="gauge__fill" d="M38.99 121.01A58 58 0 1 1 121.01 121.01" pathLength="100" />
-      </svg>
-      <div class="gauge__gear" id="gear">N</div>
-      <div class="gauge__meta">
-        <strong id="speed">0</strong>
-        <span>km/h</span>
-      </div>
+    <div class="gauge glass" id="gauge" aria-hidden="true">
+      <span id="gear">N</span>
+      <strong id="speed">0</strong>
+      <span>km/h</span>
     </div>
 
     <!-- 底部节点交互卡片 -->
@@ -149,9 +139,10 @@
       <div class="node-card__actions" id="nodeActions">
         <button class="btn btn--primary" id="btnPreview">进入体验 <span class="btn__key">(E)</span></button>
         <button class="btn" id="btnNewTab">新标签页打开</button>
-        <button class="btn btn--ghost" id="btnResume">继续驾驶</button>
       </div>
-      <div class="node-card__hint" id="nodeHint">该项目正在施工中，敬请期待</div>
+      <button id="btnResume" aria-label="继续驾驶" title="继续驾驶">
+        <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+      </button>
     </section>
 
     <!-- 换车选车卡片：色点 + 名称 + 一句风格描述，无属性条 -->
@@ -198,6 +189,49 @@
     </div>
 
     <div class="loading" id="loading" role="status" aria-live="polite">
+      <svg class="landscape" viewBox="0 0 1440 900" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+        <defs>
+          <linearGradient id="sky" x2="0" y2="1">
+            <stop stop-color="#57789e"/><stop offset=".28" stop-color="#efac9b"/>
+            <stop offset=".5" stop-color="#ffe5af"/><stop offset="1" stop-color="#a5b299"/>
+          </linearGradient>
+          <radialGradient id="glow">
+            <stop stop-color="#fff0aa"/><stop offset="1" stop-color="#ffce86" stop-opacity="0"/>
+          </radialGradient>
+          <linearGradient id="valley" x2="0" y2="1">
+            <stop stop-color="#32585a"/><stop offset="1" stop-color="#102c34"/>
+          </linearGradient>
+          <path id="fir" d="M0 0l-2-17-21 3 12-20-8 3 12-22-7 3L0-86l14 36-7-3 12 22-8-3 12 20-21-3L2 0Z"/>
+          <g id="grove">
+            <use href="#fir" transform="scale(.75)"/><use href="#fir" x="27"/>
+            <use href="#fir" transform="translate(51 4) scale(.56)"/>
+            <use href="#fir" transform="translate(74 12) scale(.84)"/>
+          </g>
+        </defs>
+        <path fill="url(#sky)" d="M0 0h1440v900H0z"/>
+        <circle cx="720" cy="363" r="310" fill="url(#glow)"/>
+        <circle cx="720" cy="363" r="73" fill="#fff8d1"/>
+        <g class="clouds" fill="#ffead3" opacity=".64">
+          <path d="M-60 272q26-29 84-23 62-90 124-28 48-5 62 23 97 1 128 22zm381 59q25-12 78-13 50-45 89-8 57 1 89 15z"/>
+          <path d="M868 234q44-18 100-14 39-53 98-38 88-123 180-12 80-22 119 38 91-9 154 26zM751 368q57-13 108-10 36-22 78-7l131 13z"/>
+        </g>
+        <path stroke="#605968" stroke-width="3" fill="none" stroke-linecap="round" d="M565 240q10-1 16 7 6-10 15-11m12-15q7-2 12 5 4-7 11-9m-92 49q5-1 9 4 4-6 9-6"/>
+        <path fill="#bf9191" d="M0 357l134-75 178 132 123-64 56 27 60-9 120 63 48-24 53 8 167-100 50 16 147-65 253 146 61-30v520H0z"/>
+        <path fill="#817c8a" d="M0 436l178-96 146 88 102-31 115 57 125 8 99-23 116-41 82 16 170-91 161 89 146-69v557H0z"/>
+        <path fill="#55747b" d="M0 384Q238 360 479 464T900 469Q1057 400 1165 427L1440 357V900H0Z"/>
+        <g fill="#3e6668">
+          <use href="#grove" transform="translate(345 466) scale(1.3)"/><use href="#grove" x="448" y="500"/>
+          <use href="#grove" transform="translate(521 511) scale(.7)"/><use href="#grove" transform="translate(861 502) scale(.57)"/>
+          <use href="#grove" x="922" y="479"/><use href="#grove" transform="translate(1013 462) scale(1.5)"/>
+          <path d="M0 327Q354 407 544 490T1000 452Q1218 371 1440 355V900H0Z"/>
+        </g>
+        <path fill="url(#valley)" d="M0 420Q332 418 603 554Q725 607 953 528T1440 409V900H0Z"/>
+        <g fill="#193f45">
+          <use href="#grove" transform="translate(60 581) scale(3.8)"/><use href="#grove" transform="translate(335 652) scale(2)"/>
+          <use href="#grove" transform="translate(1048 621) scale(2.4)"/><use href="#grove" transform="translate(1232 570) scale(3.1)"/>
+          <path d="M0 420Q390 501 510 627T625 900H0ZM1440 430Q1120 533 1010 600T841 900H1440Z"/>
+        </g>
+      </svg>
       <div class="loading__card">
         <span class="loading__brand" aria-hidden="true">CODEPARK</span>
         <span class="loading__message">正在加载 3D 世界…</span>

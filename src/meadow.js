@@ -57,13 +57,14 @@ export function meadowValue(u, v) {
 }
 
 // The ground and leaves use the same lighting field. Keep flower pigment separate.
-function applyField(mat, kind) {
+function applyField(mat, kind, tier = detail) {
   stylizeMaterial(mat, { wind: kind !== 'MEADOW_GROUND' });
   mat.defines[kind] = 1;
   const compile = mat.onBeforeCompile;
   mat.onBeforeCompile = shader => {
     compile(shader);
     Object.assign(shader.uniforms, assets.uniforms);
+    shader.uniforms.uMeadowFade = { value: tier.fade };
   };
   return mat;
 }
@@ -72,10 +73,10 @@ export function shadeMeadowGround(material) {
   if (assets) applyField(material, 'MEADOW_GROUND');
 }
 
-function meadowMaterial(options) {
+function meadowMaterial(options, tier) {
   return applyField(new THREE.MeshStandardMaterial({
     side: THREE.DoubleSide, vertexColors: true, roughness: 1, ...options
-  }), options.alphaMap ? 'MEADOW_FLOWER' : 'MEADOW');
+  }), options.alphaMap ? 'MEADOW_FLOWER' : 'MEADOW', tier);
 }
 
 function paintBlades(geometry) {
@@ -141,40 +142,41 @@ export function buildMeadow(scene, terrain, size, allowed) {
   if (!assets) return false;
   const { blade, flower } = assets;
   paintBlades(blade);
-  const grassMat = meadowMaterial({});
+  const grassMat = meadowMaterial({}, detail);
+  const coverMat = meadowMaterial({}, cover);
   const petals = flowerGeometry();
   const petalMat = meadowMaterial({ alphaMap: flower, alphaTest: .46 });
   const palette = [0xfffce3, 0xffbdcd, 0xffdc63].map(hex => new THREE.Color(hex));
   const height = terrainMeshSampler(terrain, size);
   let seed = 7591;
   const rand = () => (seed = Math.imul(seed, 1664525) + 1013904223 >>> 0) / 4294967296;
-  const dummy = new THREE.Object3D(), tint = new THREE.Color();
+  const dummy = new THREE.Object3D(), grassData = new THREE.Color();
+  const rootNormal = new THREE.Vector3();
   const density = matchMedia('(pointer: coarse)').matches ? 4 : 9;
   const baseCount = density === 4 ? 2 : 3;
   const simple = coverGeometry(blade.boundingBox.max.y);
   const flowers = [];
-  function place(mesh, index, x, z, scale, color, rotation = rand()) {
-    dummy.position.set(x, height(x, z) - .012, z);
+  function place(mesh, index, x, z, scale, rotation, normal) {
+    dummy.position.set(x, height(x, z, normal) - .012, z);
     dummy.rotation.y = rotation * Math.PI * 2;
     dummy.scale.setScalar(scale);
     dummy.updateMatrix();
     mesh.setMatrixAt(index, dummy.matrix);
-    mesh.setColorAt(index, color);
   }
 
   function addTile(geometry, tier, x, z, layers) {
     const count = layers.reduce((sum, layer) => sum + layer.length / 4, 0);
     if (!count) return;
-    const mesh = new THREE.InstancedMesh(geometry, grassMat, count);
+    const mesh = new THREE.InstancedMesh(geometry, tier === cover ? coverMat : grassMat, count);
     mesh.name = tier === cover ? 'Meadow_Cover' : 'Meadow_Grass';
     mesh.receiveShadow = true;
     let index = 0;
     const ends = layers.map((layer, k) => {
       const end = tier.end - k * tier.spread / layers.length;
-      // Red and blue carry the per-layer range and transition width in metres.
-      tint.setRGB(end, 1, tier.fade);
       for (let j = 0; j < layer.length; j += 4) {
-        place(mesh, index++, layer[j], layer[j+1], layer[j+2], tint, layer[j+3]);
+        place(mesh, index, layer[j], layer[j+1], layer[j+2], layer[j+3], rootNormal);
+        // Reuse the existing instance buffer for end distance and world normal XZ.
+        mesh.setColorAt(index++, grassData.setRGB(end, rootNormal.x, rootNormal.z));
       }
       return { end, count: index };
     });
@@ -228,7 +230,10 @@ export function buildMeadow(scene, terrain, size, allowed) {
   const blooms = new THREE.InstancedMesh(petals, petalMat, flowers.length);
   blooms.name = 'Meadow_Flowers';
   blooms.receiveShadow = true;
-  flowers.forEach((args, i) => place(blooms, i, ...args));
+  flowers.forEach(([x, z, scale, color], i) => {
+    place(blooms, i, x, z, scale, rand());
+    blooms.setColorAt(i, color);
+  });
   scene.add(blooms);
   return true;
 }
