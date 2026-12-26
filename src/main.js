@@ -157,7 +157,7 @@ const worldCtx = {
 const vegetationReady = Promise.all([preloadMeadow(), preloadOrchard()]);
 await preloadEnvironmentKit();
 await vegetationReady;
-buildEnvironment(worldCtx);
+const updateWildlife = buildEnvironment(worldCtx);
 buildSiteTitleSculpture(worldCtx);
 buildShowcases(worldCtx);
 buildGarage(worldCtx);
@@ -2021,6 +2021,7 @@ function animate() {
   // 的世界矩阵一次性刷到最新，再同步平行光。阴影贴片与车轮共用同一帧矩阵，
   // 不存在跨帧 lerp，也不存在"车先动、影子后动"的 1 帧延迟。
   updateAtmosphere(dt, reduceMotionQuery?.matches);
+  updateWildlife(car.position, renderer.domElement.height);
   updateStylize(sun, dt);
   updateNightLights();
   if (postfx) postfx.begin();

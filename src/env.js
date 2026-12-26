@@ -11,6 +11,7 @@ import { paintRiver } from './river.js';
 import { skyMaterial } from './atmosphere.js';
 import { mountainRange } from './mountains.js';
 import { buildWoodland } from './woodland.js';
+import { buildWildlife } from './wildlife.js';
 import { stylizeMaterial, getWindTime, MOODS, skyWeights, skyClock } from './stylize.js';
 import { getEnvironmentKit, createKitMaterial } from './environment-assets.js';
 import { baseTerrainHeight, createTerrainField, smoothstep } from './terrain.js';
@@ -2464,4 +2465,9 @@ export function buildEnvironment(ctx) {
   buildStreetlights();
   batchTreesForRender();
   bakeStaticVertexAO();
+  return buildWildlife(scene, {
+    trees, edge: horizonForestEntries, shrubs: woodlandShade, bank: riverWater.fireflySites,
+    ground: forest.heightAt, allowed: canPlaceProp, random: seededRandom(0xf10a7),
+    coarse: matchMedia('(pointer: coarse)').matches, clock: skyClock, mood: skyWeights
+  });
 }

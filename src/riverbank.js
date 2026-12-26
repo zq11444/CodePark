@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { skyClock, skyWeights, stylizeMaterial } from './stylize.js';
+import { stylizeMaterial } from './stylize.js';
 
 const TAU = 2 * Math.PI;
 
@@ -102,42 +102,6 @@ function lily(bloom) {
   return geometry();
 }
 
-function fireflies(positions) {
-  const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  const material = new THREE.ShaderMaterial({
-    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
-    uniforms: { clock: skyClock, mood: { value: skyWeights } },
-    vertexShader: `
-      uniform float clock;
-      uniform vec3 mood;
-      varying float power;
-      void main() {
-        float seed = position.x*12.7 + position.z*7.1;
-        float t = clock * (.74+.19*sin(seed)) + seed;
-        vec3 p = position + vec3(.36*cos(t), .22*sin(t*1.3), .26*sin(t));
-        vec4 mv = modelViewMatrix * vec4(p,1.);
-        gl_Position = projectionMatrix * mv;
-        float d = length(mv.xyz);
-        gl_PointSize = clamp(212./max(d,1.), 3., 36.);
-        power = (mood.z+.32*mood.y) * (1.-smoothstep(18.,42.,d))
-              * (.13+.87*pow(.5+.5*sin(t*2.6), 2.));
-      }`,
-    fragmentShader: `
-      varying float power;
-      void main() {
-        float r = length(gl_PointCoord-.5)*2.;
-        float glow = (1.-smoothstep(.055,.23,r)) + .35*max(0.,1.-r)*exp(-r*3.);
-        gl_FragColor = vec4(1.45,1.25,.30,glow*power);
-        #include <colorspace_fragment>
-      }`
-  });
-  const lights = new THREE.Points(geometry, material);
-  lights.name = 'River_Fireflies';
-  lights.renderOrder = 4;
-  return lights;
-}
-
 export function buildRiverbank(scene, ground, size, river, random) {
   const bank = batch(), sparks = [], pads = [];
   river.bankOccluders = [];
@@ -196,8 +160,7 @@ export function buildRiverbank(scene, ground, size, river, random) {
   plants.material.defines.RIVER_REEDS = 1;
   plants.receiveShadow = true;
   scene.add(plants);
-  const lights = fireflies(sparks);
-  scene.add(lights);
+  river.fireflySites = sparks;
   const groups = [false,true].map(bloom => {
     const items = pads.filter(p => p.bloom === bloom);
     const mesh = new THREE.InstancedMesh(lily(bloom),material(),items.length);
@@ -210,7 +173,6 @@ export function buildRiverbank(scene, ground, size, river, random) {
   const up = new THREE.Vector3(0,1,0), normal = new THREE.Vector3(), tangent = new THREE.Vector3();
   const dummy = new THREE.Object3D(), corner = new THREE.Vector3();
   return function updateBank() {
-    lights.visible = skyWeights.y + skyWeights.z > .001;
     for (const { mesh,items } of groups) {
       for (let i=0; i<items.length; i++) {
         const {a,b,d,s,t,origin,radius,yaw} = items[i];
