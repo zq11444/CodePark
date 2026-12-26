@@ -9,6 +9,8 @@ import { forestFloor } from './forest-floor.js';
 import { buildRiverbank } from './riverbank.js';
 import { paintRiver } from './river.js';
 import { skyMaterial } from './atmosphere.js';
+import { mountainRange } from './mountains.js';
+import { buildWoodland } from './woodland.js';
 import { stylizeMaterial, getWindTime, MOODS, skyWeights, skyClock } from './stylize.js';
 import { getEnvironmentKit, createKitMaterial } from './environment-assets.js';
 import { baseTerrainHeight, createTerrainField, smoothstep } from './terrain.js';
@@ -92,6 +94,7 @@ let forest = null;
 let terrainMesh = null;  // 静态 AO 烘焙目标：Terrain_Heightfield 的顶点色
 let terrainBaseColors = null;
 let horizonForestEntries = []; // 边界森林 AO 遮挡源（构建地形时收集）
+let woodlandShade = [];
 let staticAOBakeInfo = null;  // 烘焙统计，便于验证 / 调参
 const riverSamples = [];
 
@@ -527,6 +530,7 @@ export function bakeStaticVertexAO() {
   const base = terrainBaseColors;
   const GRID = 121; // buildTerrain: SEGMENTS=120 → 121×121 顶点
   const occluders = [...(riverWater?.bankOccluders ?? [])];
+  occluders.push(...woodlandShade);
   let nearTreeCount = 0;
   let boundaryForestCount = 0;
   let rockCount = 0;
@@ -2182,6 +2186,16 @@ function getRockPool() {
     scene.add(mesh);
     meshes.push(mesh);
   }
+  // One height mask per source shape, independent of GLB aspect ratio and yaw.
+  for (const {geometry, material} of meshes) {
+    material.defines.MOSS_ROCK = 1;
+    geometry.computeBoundingBox();
+    const {min, max} = geometry.boundingBox;
+    const p = geometry.attributes.position;
+    const heights = Float32Array.from({length:p.count}, (_,i) =>
+      (p.getY(i)-min.y)/Math.max(.001,max.y-min.y));
+    geometry.setAttribute('stoneHeight', new THREE.BufferAttribute(heights,1));
+  }
   rockPool = {
     meshes,
     counts: meshes.map(() => 0),
@@ -2205,12 +2219,14 @@ export function addRockPile(cx, cz, pieces) {
     const slot = pool.counts[variant];
     if (slot >= pool.cap) continue;
     const mesh = pool.meshes[variant];
-    const groundY = getTerrainHeightAt(x, z);
+    const groundY = forest.heightAt(x, z);
     if (pool.kitMode) {
-      // Kit 资产：底点归零、最大边归一化为 1.0；沿用岩堆原尺寸档位与脚下阴影半径。
-      pool.dummy.position.set(x, groundY, z);
+      // Fit the main boulder to its existing collision circle. Sink the
+      // contact edge slightly into the rendered mesh on sloped ground.
+      const width = solid ? 1.56 : 1.16;
+      pool.dummy.position.set(x, groundY - size*.072, z);
       pool.dummy.rotation.set(0, Math.random() * Math.PI * 2, 0);
-      pool.dummy.scale.set(size * 1.05, size * 0.95, size * 1.05);
+      pool.dummy.scale.set(size * width, size * (solid ? 1.32 : .97), size * width);
     } else {
       pool.dummy.position.set(x, groundY + size * 0.52, z);
       pool.dummy.rotation.set(Math.random() * 0.5, Math.random() * Math.PI, Math.random() * 0.4);
@@ -2430,6 +2446,7 @@ function buildDeadwood() {
 export function buildEnvironment(ctx) {
   setupEnvContext(ctx);
   skyDome = makeSkyDome(scene, HORIZON);
+  scene.add(mountainRange(skyWeights, skyClock, matchMedia('(pointer: coarse)').matches));
   prepareRoadNetwork();
   prepareRiver();
   prepareTerrainField();
@@ -2442,6 +2459,8 @@ export function buildEnvironment(ctx) {
   buildWindLines();
   buildProps();
   buildDeadwood();
+  woodlandShade = buildWoodland(scene, trees, horizonForestEntries, forest.heightAt,
+    canPlaceProp, seededRandom(0xb10b5), matchMedia('(pointer: coarse)').matches);
   buildStreetlights();
   batchTreesForRender();
   bakeStaticVertexAO();

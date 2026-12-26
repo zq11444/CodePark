@@ -132,8 +132,16 @@ attribute vec2 brushOffset;
 uniform float uTime;
 `;
 const VERT_HEAD = /* glsl */`
-#ifdef RIVER_REEDS
+#if defined(RIVER_REEDS) || defined(WOODLAND)
   uniform float uSkyTime;
+#endif
+#ifdef WOODLAND
+  uniform vec3 uTreeFocus;
+  uniform vec2 uPlantRange;
+#endif
+#ifdef MOSS_ROCK
+  attribute float stoneHeight;
+  varying float vStoneHeight;
 #endif
 varying vec3 vStylWorldPos;
 varying vec3 vStylWorldNormal;
@@ -269,6 +277,16 @@ const VERT_BODY = /* glsl */`
     // Uniform tree scale: invert the instance rotation without a matrix inverse.
     transformed += (shift * mat3(instanceMatrix)) / length(instanceMatrix[0].xyz);
   #endif
+  #ifdef WOODLAND
+    vec2 root = instanceMatrix[3].xz;
+    float clearance = smoothstep(.64, 2.08, distance(root,uTreeFocus.xz));
+    transformed.y *= .12 + .88 * clearance;
+    #ifdef FERN
+      float breeze = sin(dot(root,vec2(.16,.11)) - uSkyTime*2.6);
+      transformed.xz += vec2(.047,.032) * breeze * transformed.y;
+    #endif
+    transformed *= 1. - smoothstep(uPlantRange.x,uPlantRange.y,distance(root,cameraPosition.xz));
+  #endif
   vec4 stylWorld = vec4( transformed, 1.0 );
   vec3 stylNrm   = objectNormal;
   #ifdef USE_INSTANCING
@@ -276,6 +294,9 @@ const VERT_BODY = /* glsl */`
     stylNrm   = mat3( instanceMatrix ) * stylNrm;
   #endif
   vStylWorldPos    = ( modelMatrix * stylWorld ).xyz;
+  #ifdef MOSS_ROCK
+    vStoneHeight = stoneHeight;
+  #endif
   #ifdef MEADOW
     // Sampled once at planting time, independent of tuft yaw and wind.
     vec2 rootXZ = instanceColor.gb;
@@ -292,6 +313,9 @@ const VERT_BODY = /* glsl */`
 const FRAG_HEAD = /* glsl */`
 varying vec3 vStylWorldPos;
 varying vec3 vStylWorldNormal;
+#ifdef MOSS_ROCK
+  varying float vStoneHeight;
+#endif
 #if defined(MEADOW) || defined(MEADOW_GROUND)
   uniform float uTime;
   uniform sampler2D uGrassMap;
@@ -356,6 +380,22 @@ const FRAG_BODY = /* glsl */`
     N = vec3(0.0, 1.0, 0.0);
   #elif defined(DOUBLE_SIDED) && !defined(MEADOW)
     if ( ! gl_FrontFacing ) N = - N;
+  #endif
+  #ifdef MOSS_ROCK
+    // Static world-space washes. The ground contact stays cool while
+    // upward facets collect broken islands of sunlit moss and lichen.
+    vec3 axis = N*N;
+    vec3 p = vStylWorldPos;
+    float wash = dot(axis,vec3(texture2D(uCoverage,p.zy*.34).r,
+      texture2D(uCoverage,p.xz*.34).r,texture2D(uCoverage,p.xy*.34).r));
+    float grain = dot(axis,vec3(texture2D(uCoverage,p.zy*1.68).r,
+      texture2D(uCoverage,p.xz*1.68).r,texture2D(uCoverage,p.xy*1.68).r));
+    float high = smoothstep(.06,.94,vStoneHeight);
+    float moss = smoothstep(.82,.88,vStoneHeight*.85 + N.y*.15 + wash*.22 + grain*.12);
+    vec3 slate = mix(vec3(.078,.113,.135),vec3(.31,.33,.27),high*.71 + wash*.18 + grain*.11);
+    vec3 turf = mix(vec3(.042,.14,.061),vec3(.32,.49,.075),.50*wash+.34*grain+.16*high);
+    baseColor = mix(slate,turf,moss) * (.71+.29*high);
+    baseColor = mix(baseColor, vec3(.52,.56,.29), .42*smoothstep(.78,.94,grain*wash)*(1.-moss));
   #endif
   vec3 lampNormal = N;
   vec3 lampColor = baseColor;
@@ -468,6 +508,8 @@ const FRAG_BODY = /* glsl */`
   #ifdef PAINT_RIVER
     shaded = riverColor(shaded, vStylWorldPos, vUv, uSkyWeights, uSkyTime, cover, diffuseColor.a);
     lampColor = shaded * .40;
+  #elif defined(MOSS_ROCK) || defined(WOODLAND)
+    nightGlow *= .47;
   #elif defined(MEADOW)
     // The existing blade gradient also encodes how exposed the tip is.
     nightGlow *= .36 + .55 * smoothstep(.76, 1.22, diffuseColor.g);

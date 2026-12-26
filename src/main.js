@@ -26,6 +26,7 @@ import { createTrackPool } from './tracks.js';
 import { CAMERA_PRESETS, getCameraFovTarget, dampCameraFov } from './camera.js';
 import { preloadOrchard, updateTreeFocus } from './orchard.js';
 import { preloadMeadow, updateMeadow } from './meadow.js';
+import { updateWoodland } from './woodland.js';
 import { preloadEnvironmentKit } from './environment-assets.js';
 
 const ACTIVE_CAMERA_PRESET = CAMERA_PRESETS.driving;
@@ -2013,6 +2014,7 @@ function animate() {
   updateShowcases();
   updateCamera(dt);
   updateMeadow(camera.position, car.position);
+  updateWoodland(camera.position);
   updateTreeFocus(car.position);
   updateAudio();
   // 所有移动/转向/碰撞修正都已完成：先把 car 整棵子树（含车底 AO 与四轮暗斑）
