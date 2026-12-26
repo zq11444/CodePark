@@ -117,7 +117,7 @@ function rectDist(px, pz, cx, cz, hw, hd) {
 for (const node of TIMELINE_NODES) {
   let min = Infinity;
   for (const p of samples) min = Math.min(min, rectDist(p.x, p.z, node.x, node.z, 3.6, 3.0));
-  check(`${node.title}: road edge clears parking bay`, min > 1.72 + 0.5);
+  check(`${node.title}: full main road and shoulder clear parking bay`, min > 3.2 + 0.7);
 }
 
 // 等弧长采样：相邻采样点间距应基本一致，不能有的地方密有的地方疏
@@ -488,7 +488,7 @@ check(`whole road has no kink (max ${maxTurn.toFixed(1)}deg)`, maxTurn < 26);
 
 // ---------- 8. 道路净空：障碍/岩石/树/积木不得压在公路或停车框 ----------
 const clearFns = [
-  'nearRoad', 'isInGaragePad', 'isInStartRoundabout', 'isInShowcaseBoard',
+  'nearRoad', 'isInGaragePad', 'isInStartRoundabout', 'isInEndRoundabout', 'isInShowcaseBoard',
   'isInParkingZone', 'isInExcludedArea', 'canPlaceProp', 'findClearSpot'
 ]
   .map((name) => {
@@ -519,6 +519,7 @@ globalThis.__roadSamples = samples.map((p) => [p.x, p.z]);
   `const ROAD_CLEARANCE = ${roadClearance};\n` +
   'const PARKING_HALF_X = 5.2; const PARKING_HALF_Z = 4.6;\n' +
   'const ROUNDABOUT_RADIUS = 6.2;\n' +
+  'const endRound = { x: TIMELINE_NODES[2].roadX - 7.5, z: TIMELINE_NODES[2].roadZ + 8 };\n' +
   'const GARAGE_X = -19; const GARAGE_Z = -8;\n' +
   'const GARAGE_PAD_HALF_W = 7; const GARAGE_PAD_HALF_D = 6.2;\n' +
   'const GARAGE_CLEAR_MARGIN = 2;\n' +

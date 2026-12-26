@@ -4,7 +4,7 @@ import {
   GROUND_SIZE, LIMIT, buildEnvironment, makeContactShadow, makeStaticContactShadow,
   makeCarContactShadow, makeWheelContactShadows, updateTrees, syncObstacleInstances,
   isInParkingZone, applySkyMood, streetlightLens, setStreetlightMood, getStreetlightHeads,
-  getTerrainHeightAt, getRoadInfoAt
+  getTerrainHeightAt, getRoadInfoAt, isOnStartPad
 } from './env.js';
 import {
   buildSiteTitleSculpture, knockDownLetter, syncLetterCollision, updateFallenLetters, letterOBB,
@@ -113,6 +113,11 @@ function registerStaticBox(minX, minZ, maxX, maxZ, kind = 'showcase') {
 }
 
 function syncObstacleBox(o) {
+  if (o.groundOffset !== undefined) {
+    o.minY = getTerrainHeightAt(o.x, o.z) + o.groundOffset;
+    o.maxY = o.minY + o.h;
+    o.mesh.position.set(o.x, o.minY + o.h / 2, o.z);
+  }
   o.box.min.set(o.x - o.w / 2, o.minY, o.z - o.d / 2);
   o.box.max.set(o.x + o.w / 2, o.maxY, o.z + o.d / 2);
 }
@@ -1039,6 +1044,7 @@ let dustTimer = 0;
 
 // 草地和碎石土路会留下车辙/扬尘；铺装主路、停车框和 GARAGE 水泥台上不冒土。
 function isOnGrass(x, z) {
+  if (isOnStartPad(x, z)) return false;
   const road = getRoadInfoAt(x, z);
   if (road && road.onRoad && road.kind === 'main') return false;
   return !isInParkingZone(x, z, 0.7) &&

@@ -27,10 +27,10 @@ CodePark 是一个可直接静态部署的 Three.js 互动驾驶作品集。项�
 
 ## 测试
 
-在仓库根目录执行：
+在仓库根目录运行全部测试。道路几何测试使用 Node.js 的 `module.registerHooks`，已在 Node.js 22.16 上验证。
 
 ```bash
-node --test test/camera.test.mjs test/collision.test.mjs test/environment-kit.test.mjs test/glyph.test.mjs test/pond.test.mjs test/tracks.test.mjs test/vehicle-glb.test.mjs test/world.test.mjs
+node --test "test/*.test.mjs"
 ```
 
 ## 目录
