@@ -1,12 +1,14 @@
+import { mountBlogSign } from './blog-sign.js';
 import * as THREE from 'three';
 import { TIMELINE_NODES } from './projects.js';
+import { mountGarageModel } from './garage-model.js';
 
 /* ============================================================
  * showcase.js · Bruno Simon 风格 3D 项目展架 + 路侧停车框
  * ------------------------------------------------------------
- * 厚重暖木 / 深石板画框展架（整块展板注册为一个不可移动的静态 AABB，
+ * 陶瓦木亭和可替换的立体站名（整块展板注册为一个不可移动的静态 AABB，
  * 覆盖左右立柱、屏幕与背框，杜绝从中间穿模）、顶部标题灯牌、
- * MeshBasicMaterial 明亮大屏（真实截图优先，兜底明亮卡片 / 白色维护页）、
+ * MeshBasicMaterial 明亮大屏（真实截图优先，兜底明亮卡片 / 筹备海报）、
  * 虚线停车框 + 地面箭头、可撞飞路锥。
  * 同时提供停车检测与展示视角目标点给主循环使用。
  * ============================================================ */
@@ -143,64 +145,79 @@ export function makeBlogCardTexture(node, renderer) {
   return finishTexture(cv, renderer);
 }
 
-// 筹备中：干净明亮的纯白浏览器维护页
+// 两张 16:10 乡间明信片，筹备状态不显示虚构的进度。
 export function makeMaintenanceTexture(node, renderer) {
-  const W = 1024;
-  const H = 640;
   const cv = document.createElement('canvas');
-  cv.width = W;
-  cv.height = H;
-  const ctx = cv.getContext('2d');
-
-  ctx.fillStyle = '#ffffff';
-  ctx.fillRect(0, 0, W, H);
-  drawBrowserBar(ctx, W, true);
-
-  // 居中齿轮图标
-  const cx = W / 2;
-  const cy = 268;
-  ctx.save();
-  ctx.translate(cx, cy);
-  ctx.fillStyle = '#b9c6c0';
-  for (let i = 0; i < 8; i++) {
-    ctx.rotate(Math.PI / 4);
-    ctx.fillRect(-13, -66, 26, 26);
+  cv.width = 1024;
+  cv.height = 640;
+  const c = cv.getContext('2d');
+  const dusk = node.poster === 'balloon';
+  const ink = dusk ? '#542f42' : '#19484b';
+  const paper = '#fff5da';
+  function shape(color, path) {
+    c.fillStyle = color;
+    c.fill(new Path2D(path));
   }
-  ctx.beginPath();
-  ctx.arc(0, 0, 46, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = '#ffffff';
-  ctx.beginPath();
-  ctx.arc(0, 0, 20, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.restore();
-
-  ctx.textAlign = 'center';
-  ctx.fillStyle = '#2f3b38';
-  ctx.font = 'bold 52px "Microsoft YaHei", "Segoe UI", sans-serif';
-  ctx.fillText('网站正在维护中', cx, 390);
-  ctx.fillStyle = '#8b9b95';
-  ctx.font = '30px "Microsoft YaHei", "Segoe UI", sans-serif';
-  ctx.fillText('敬请期待', cx, 446);
-
-  ctx.fillStyle = '#e6ece9';
-  ctx.beginPath();
-  if (ctx.roundRect) ctx.roundRect(cx - 190, 496, 380, 16, 8);
-  else ctx.rect(cx - 190, 496, 380, 16);
-  ctx.fill();
-  ctx.fillStyle = '#7fc3a9';
-  ctx.beginPath();
-  if (ctx.roundRect) ctx.roundRect(cx - 190, 496, 250, 16, 8);
-  else ctx.rect(cx - 190, 496, 250, 16);
-  ctx.fill();
-
-  ctx.textAlign = 'left';
-  ctx.fillStyle = '#d7dfdb';
-  ctx.fillRect(0, 580, W, 60);
-  ctx.fillStyle = '#6f7d78';
-  ctx.font = 'bold 30px "Segoe UI", sans-serif';
-  ctx.fillText('WORK IN PROGRESS', 54, 612);
-
+  function dot(x, y, radius, color) {
+    c.fillStyle = color;
+    c.beginPath();
+    c.arc(x, y, radius, 0, Math.PI * 2);
+    c.fill();
+  }
+  const sky = c.createLinearGradient(0, 20, 0, 480);
+  sky.addColorStop(0, dusk ? '#a29ac9' : '#72bfd0');
+  sky.addColorStop(.67, dusk ? '#ffb590' : '#f7ecc5');
+  sky.addColorStop(1, '#ffe6ac');
+  c.fillStyle = paper;
+  c.fillRect(0, 0, 1024, 640);
+  c.beginPath();
+  c.rect(18, 18, 988, 604);
+  c.clip();
+  c.fillStyle = sky;
+  c.fillRect(0, 0, 1024, 640);
+  dot(775, 251, 125, '#ffe799');
+  for (const [x,y,k] of [[115,95,.68],[439,92,.36],[630,307,.61],[904,170,.67],[110,330,.45]]) {
+    c.save();
+    c.translate(x,y);
+    c.scale(k,k);
+    shape(paper, 'M-145 0 Q-104 -14 -88 -11 Q-74 -39 -43 -27 C-23 -95 48 -83 58 -37 Q105 -45 113 -13 L168 0Z');
+    c.restore();
+  }
+  shape(dusk ? '#bc7981' : '#70a6a0', 'M0 398L80 344 179 383 316 337 432 361 567 311 636 329 753 247 849 333 956 261 1024 288V640H0Z');
+  shape(paper, 'M691 290L753 247 812 300 766 277 754 293 740 278Z M913 291L956 261 1006 280 960 275 946 285 938 279Z');
+  if (dusk) {
+    shape(ink, 'M748 222L762 270 784 270 800 222 805 222 789 276 785 298 759 298 743 222Z');
+    shape('#d95540', 'M745 242C715 195 665 165 682 105C701 24 836 19 864 105C882 163 832 198 801 242Z');
+    shape(paper, 'M753 242C734 193 674 85 773 47C874 85 811 193 794 242Z');
+    shape('#ec7843', 'M766 242Q736 96 773 47Q810 96 780 242Z');
+    shape('#904333', 'M742 235H804L799 248H747Z');
+  } else {
+    // The nested V sits just above the ridge.
+    shape('#27885e', 'M655 95H890L773 297Z');
+    shape('#213f49', 'M701 95H845L773 219Z');
+    shape('#ffe799', 'M747 95H799L773 140Z');
+  }
+  shape(dusk ? '#895272' : '#3b8072', 'M0 422Q167 327 382 408T780 360Q911 297 1024 369V640H0Z');
+  shape(dusk ? '#d57655' : '#9eba57', 'M0 478 Q218 427 483 454 Q836 383 1024 402V640H0Z');
+  shape('#ffda81', 'M319 630C393 536 836 518 575 474Q501 463 694 431Q551 470 618 468C975 500 549 559 530 630Z');
+  shape(ink, 'M0 489Q280 503 367 580L214 640H0Z M1024 446Q784 486 572 640H1024Z');
+  for (const [x,y,k] of [[31,538,1.26],[99,571,.98],[225,575,.52],[821,543,.88],[925,512,1.53],[990,526,1.13]]) {
+    c.save();
+    c.translate(x,y);
+    c.scale(k,k);
+    shape(ink, 'M-5 0V-27H-49L-25 -75H-41L-18 -121H-30L0 -193 30 -121H18L41 -75H25L49 -27H5V0Z');
+    c.restore();
+  }
+  for (let i = 0; i < 90; i++) {
+    const x = (i * 317) % 1000, y = 527 + (i * 53) % 96;
+    if (x < 280 || x > 762) dot(x, y, 2 + i % 4, i % 3 ? '#f7bc47' : paper);
+  }
+  c.textAlign = 'center';
+  c.fillStyle = ink;
+  c.font = 'bold 38px Georgia, serif';
+  c.fillText(dusk ? 'CREATIVE LAB' : 'VUE', 346, 189);
+  c.font = 'bold 88px "Microsoft YaHei", sans-serif';
+  c.fillText('筹备中', 346, 290);
   return finishTexture(cv, renderer);
 }
 
@@ -332,14 +349,7 @@ function makeTrafficCone(ctx, x, z) {
   ctx.obstacles.push(o);
 }
 
-function makeBoard(ctx, node, index) {
-  const published = node.status === 'published';
-  const x = node.x + (published ? 0 : -0.7);
-  const z = node.z + BOARD_BACK;
-  const group = new THREE.Group();
-  group.position.set(x, 0, z);
-  group.rotation.y = Math.PI + (published ? 0 : 0.16); // 屏幕法线指向 -Z，正对驶来的小车
-
+function makeStandardBoard(ctx, node, group, published, x, z, screenMat) {
   // 暖木 / 深石板粗立柱与横梁，建筑厚重感
   const postMat = new THREE.MeshStandardMaterial({
     color: published ? 0x7a5b43 : 0x4a5156, roughness: 0.78, metalness: 0.05
@@ -404,14 +414,31 @@ function makeBoard(ctx, node, index) {
   strip.position.set(0, BOARD_CY - BOARD_H / 2 - 0.02, 0.34);
   group.add(strip);
 
+  const screen = new THREE.Mesh(new THREE.PlaneGeometry(BOARD_W, BOARD_H), screenMat);
+  screen.position.set(0, BOARD_CY, 0.17); // 局部 +Z = 世界 -Z，正对停车位
+  group.add(screen);
+
+  return accentMat;
+}
+
+function makeBoard(ctx, node, index) {
+  const published = node.status === 'published';
+  const x = node.x;
+  const z = node.z + BOARD_BACK;
+  const group = new THREE.Group();
+  group.position.set(x, 0, z);
+  group.rotation.y = Math.PI; // 屏幕法线指向 -Z，正对驶来的小车
+
   // 明亮大屏：MeshBasicMaterial 不受光照/阴影影响，永远清晰
   const screenMat = new THREE.MeshBasicMaterial({
     map: makeScreenTexture(node, ctx.renderer),
     side: THREE.FrontSide, toneMapped: false
   });
-  const screen = new THREE.Mesh(new THREE.PlaneGeometry(BOARD_W, BOARD_H), screenMat);
-  screen.position.set(0, BOARD_CY, 0.17); // 局部 +Z = 世界 -Z，正对停车位
-  group.add(screen);
+  const blogAccent = mountBlogSign(ctx.blogSign, node, group, screenMat);
+  const accentMat = blogAccent ?? makeStandardBoard(ctx, node, group, published, x, z, screenMat);
+  if (blogAccent) {
+    for (const side of [-1, 1]) ctx.makeStaticContactShadow(x + side * 3.45, z, .77, .34);
+  }
 
   // 真实截图优先；加载失败保留上面的兜底卡片/维护页
   if (published && node.previewImage) {
@@ -422,6 +449,8 @@ function makeBoard(ctx, node, index) {
         if (ctx.renderer && ctx.renderer.capabilities) {
           tex.anisotropy = ctx.renderer.capabilities.getMaxAnisotropy();
         }
+        tex.flipY = !blogAccent;
+        screenMat.map.dispose();
         screenMat.map = tex;
         screenMat.needsUpdate = true;
       },
@@ -440,7 +469,7 @@ function makeBoard(ctx, node, index) {
   ctx.registerStaticBox(bounds.min.x, bounds.min.z, bounds.max.x, bounds.max.z,
     published ? 'showcase' : 'showcase_soon');
 
-  const show = { node, group, accentMat, phase: index * 1.7, published };
+  const show = { node, group, accentMat, phase: index * 1.7, lit: published || !!blogAccent };
   showcases.push(show);
   return show;
 }
@@ -466,7 +495,7 @@ let showcaseNightGlow = false;
 export function setShowcaseNightGlow(on) {
   showcaseNightGlow = !!on;
   for (const s of showcases) {
-    if (!s.published) continue;
+    if (!s.lit) continue;
     s.accentMat.emissiveIntensity = showcaseNightGlow ? 3.4 : 2.2;
   }
 }
@@ -474,7 +503,7 @@ export function setShowcaseNightGlow(on) {
 export function updateShowcases() {
   const t = performance.now() * 0.001;
   for (const s of showcases) {
-    if (!s.published) continue;
+    if (!s.lit) continue;
     const base = showcaseNightGlow ? 3.4 : 2.2;
     const wave = 0.55 * (0.5 + 0.5 * Math.sin(t * 1.8 + s.phase));
     s.accentMat.emissiveIntensity = base + wave;
@@ -489,11 +518,12 @@ export function findActiveShowcase(carPosition, nodes = TIMELINE_NODES) {
   return null;
 }
 
-// 偏低、偏斜侧的近景展示视角：画面中心略高于展板中心，使展板居中偏下，避开顶部导航
+// 三站沿用同一构图，卡片放在展板旁边或下方。
 export function getShowcaseView(node) {
   return {
-    position: new THREE.Vector3(node.x + 4.8, 2.4, node.z - 7.6),
-    lookAt: new THREE.Vector3(node.x, 3.4, node.z + 3.0)
+    station: true,
+    position: new THREE.Vector3(node.x + 1.5, 5.2, node.z - 6.6),
+    lookAt: new THREE.Vector3(node.x, 3.55, node.z + BOARD_BACK)
   };
 }
 
@@ -501,8 +531,7 @@ export function getShowcaseView(node) {
  * 换车车库 GARAGE
  * ------------------------------------------------------------
  * 起点环岛另一侧（负 X 方向）的开阔草地，远离柏油公路与石雕字母。
- * 深灰水泥平台 + 地面 GARAGE 丝印 + 虚线车位框 + 钢木龙门棚架，
- * 四根立柱与轮胎堆注册静态碰撞体，车可以开进车位但不能穿柱。
+ * Blender 服务站与旧版程序化棚架共用停车区。模型不可用时才搭建旧版。
  * ============================================================ */
 export const GARAGE_X = -19;
 export const GARAGE_Z = -8;
@@ -521,10 +550,11 @@ export function findActiveGarage(carPosition) {
 }
 
 // 3/4 侧前方展示视角：从 +X/+Z 斜上方看向车位里的车
-export function getGarageView() {
+export function getGarageView(car = { x: GARAGE_X, z: GARAGE_Z }) {
   return {
-    position: new THREE.Vector3(GARAGE_X + 8.6, 3.8, GARAGE_Z + 10.4),
-    lookAt: new THREE.Vector3(GARAGE_X, 1.5, GARAGE_Z)
+    garage: true,
+    position: new THREE.Vector3(GARAGE_X + 5.5, 4.55, Math.max(GARAGE_Z + 14.3, car.z + 15.5)),
+    lookAt: new THREE.Vector3(car.x, 2.54, car.z)
   };
 }
 
@@ -604,6 +634,8 @@ function addTireStack(ctx, x, z) {
 }
 
 export function buildGarage(ctx) {
+  const garage = mountGarageModel(ctx, GARAGE_X, GARAGE_Z);
+  if (garage) return garage;
   targetScene = ctx.scene;
   const cx = GARAGE_X;
   const cz = GARAGE_Z;

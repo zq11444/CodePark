@@ -179,7 +179,8 @@ check('screen has no counter-rotating Y flip',
   !/screen\.rotation\.y\s*=\s*Math\.PI/.test(showSrc));
 check('group faces oncoming car', /group\.rotation\.y = Math\.PI/.test(showSrc));
 check('previewImage fallback present', /node\.previewImage/.test(showSrc) && /makeBlogCardTexture/.test(showSrc));
-check('maintenance page is white', /makeMaintenanceTexture[\s\S]{0,200}#ffffff/.test(showSrc));
+check('upcoming projects use landscape posters with a visible status',
+  /makeMaintenanceTexture[\s\S]*?fillText\('筹备中'/.test(showSrc) && /node\.poster === 'balloon'/.test(showSrc));
 check('3D A-frame sign is completely removed',
   !/makeAFrame/.test(showSrc) && !/\[ESC\]/.test(showSrc));
 check('board registers one full-width static AABB from real world bounds',
@@ -753,7 +754,7 @@ check('garage parking box detects its center and rejects outside points',
   garageApi.findActiveGarage({ x: -19 + 4, z: -8 }) === null);
 check('main.js builds garage, switches camera and syncs vehicle on select',
   /buildGarage\(worldCtx\)/.test(mainSrc) &&
-  /showcaseView = getGarageView\(\)/.test(mainSrc) &&
+  /showcaseView = getGarageView\(car.position\)/.test(mainSrc) &&
   /findActiveGarage\(car\.position\)/.test(mainSrc) &&
   /switchVehicle\(v\.id\)/.test(mainSrc));
 check('G key and garage button open the minimal vehicle picker',
@@ -981,8 +982,9 @@ check('no ground/air light decals remain in vehicles, env or main',
   !/makeSoftBeamTexture|lightCone|airLights/.test(vehiclesSrc) &&
   !/lightCone|airLights/.test(mainSrc));
 check('streetlights are instanced, collision-isolated and lamp-head linked',
-  /function buildStreetlights\(\)/.test(envSrc) &&
-  /buildStreetlights\(\);/.test(envSrc) &&
+  /function buildStreetlights\(lantern\)/.test(envSrc) &&
+  /buildStreetlights\(ctx\.lantern\);/.test(envSrc) &&
+  /mountLanterns\(scene, lantern, spots, streetlightHeads\)/.test(envSrc) &&
   /lampPosts\.push\(\{ x, z, radius: 0\.24, kind: 'streetlight' \}\)/.test(envSrc) &&
   /lampPosts = ctx\.lampPosts \|\| \[\]/.test(envSrc) &&
   /export function getStreetlightHeads\(\)/.test(envSrc) &&
@@ -1121,7 +1123,8 @@ check('preview modal and garage picker own focus and mark the background inert',
   /setInertBackground\(modal\);/.test(mainSrc) &&
   /setInertBackground\(vehicleCard\);/.test(mainSrc) &&
   /e\.code === 'Tab'\) trapFocusIn\(modal, e\)/.test(mainSrc) &&
-  /e\.code === 'Escape'\) \{\s*closeVehiclePicker\(\);\s*\/\/[^\n]*\n\s*if \(showcaseNode === GARAGE_SPOT\) exitShowcase\(\);/.test(mainSrc) &&
+  /e\.code === 'Escape'\) \{\s*closeVehiclePicker\(\);/.test(mainSrc) &&
+  /if \(showcaseNode === GARAGE_SPOT\) exitShowcase\(\);/.test(fnFrom(mainSrc, 'closeVehiclePicker')) &&
   /lastModalOpener/.test(mainSrc) && /pickerOpener/.test(mainSrc));
 check('touch UI exposes semantics and keyboard control when active',
   /ui\.removeAttribute\('aria-hidden'\)/.test(mainSrc) &&

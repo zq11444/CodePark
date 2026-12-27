@@ -17,7 +17,7 @@ CodePark 是一个可直接静态部署的 Three.js 互动驾驶作品集。项�
 - `Space`：刹车。
 - `E`：打开当前项目。
 - `Esc`：关闭项目预览。
-- `G`：换车。
+- `G`：随时换车。也可以开到起点旁的 GARAGE，在虚线框内停稳后自动进入选车视角。
 - `L`：车灯。
 - `T`：切换昼夜氛围。
 - `M`：声音开关。
@@ -50,6 +50,43 @@ node --test "test/*.test.mjs"
 详细边界与 URL 规则见 [`docs/structure.md`](docs/structure.md)。
 
 ## 资产再导出
+
+### 乡间路灯
+
+全线共用[路灯原稿](resources/lamps/codepark-lantern.blend)与[游戏模型](assets/environment/codepark-lantern.glb)。柱脚位于原点，横梁沿 Blender 的 −Y 轴指向道路。保留 `Lantern_Frame` 和 `Lantern_Glass` 两个网格及顶点色。游戏根据玻璃包围盒的中心定位灯光，玻璃以外的零件请放在灯架网格中。
+
+编辑并保存原稿后，在项目根目录导出并检查灯位。
+
+```powershell
+blender --background resources/lamps/codepark-lantern.blend --python-exit-code 1 --python tools/build_lantern.py -- --export-only
+node --test test/roads.test.mjs
+```
+
+### 项目展示牌
+
+三站共用 [Blender 原稿](resources/sign/codepark-stations.blend)，分别展示博客截图、山谷海报和热气球海报。更换博客截图只需替换 `assets/blog-preview.png`，建议保持 16∶10。修改立体字、屋檐或支架时，请参阅[立牌资源和导出步骤](assets/environment/BLOG.md)。
+
+### 换车车库
+
+起点旁的[乡间换车站](resources/garage/codepark-garage.blend) 与博客立牌共用藤蔓和花朵的建模方法。陶瓦棚下设有维修间、复古油泵和双向换车位。浏览器读取独立的 [GLB](assets/environment/codepark-garage.glb) 及本地地坪贴图。编辑模型时请参阅[车库资源、碰撞范围和导出步骤](assets/environment/GARAGE.md)。
+
+### 景观公路
+
+当前道路原稿是 [codepark-meadow.blend](resources/terrain/codepark-meadow.blend)。主路和两端回车区采用草甸野花路肩，沥青外侧留有 5.8 厘米的倒角。模型中的地形仅供对照，网页使用游戏自己的高度场。主路、倒角和支路的实际三角面同时用于车轮高度采样。浏览器加载 [codepark-road.glb](assets/environment/codepark-road.glb) 和本地沥青纹理。模型缺失或路线不匹配时，程序会回退到原有的道路生成方式。
+
+在 Blender 里编辑并保存原稿后，在仓库根目录重新导出。保留各对象名称、顶点色和自定义属性。若编辑木栏的顶点，需同步更新 `Parkway_Rails` 上的 `segments` 碰撞线段。
+
+```powershell
+blender --background resources/terrain/codepark-meadow.blend --python-exit-code 1 --python tools/build_road.py -- --export-only
+```
+
+如果改了游戏中的路线或地形，可按以下顺序从头生成。第二步会覆盖当前的 Blender 原稿和 GLB，请先另存手工修改。已使用 Node.js 22.16 和 Blender 5.3 验证。
+
+```powershell
+node tools/road-plan.mjs
+blender --background --factory-startup --python-exit-code 1 --python tools/build_road.py
+node --test test/roads.test.mjs
+```
 
 环境套件：
 

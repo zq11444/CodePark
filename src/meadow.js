@@ -138,7 +138,7 @@ function flowerGeometry() {
   return g;
 }
 
-export function buildMeadow(scene, terrain, size, allowed) {
+export function buildMeadow(scene, terrain, size, allowed, verge) {
   if (!assets) return false;
   const { blade, flower } = assets;
   paintBlades(blade);
@@ -150,6 +150,9 @@ export function buildMeadow(scene, terrain, size, allowed) {
   const height = terrainMeshSampler(terrain, size);
   let seed = 7591;
   const rand = () => (seed = Math.imul(seed, 1664525) + 1013904223 >>> 0) / 4294967296;
+  // New roadside cells must not change the random sequence in the existing field.
+  let edgeSeed = 43819;
+  const edgeRand = () => (edgeSeed = Math.imul(edgeSeed, 1664525) + 1013904223 >>> 0) / 4294967296;
   const dummy = new THREE.Object3D(), grassData = new THREE.Color();
   const rootNormal = new THREE.Vector3();
   const density = matchMedia('(pointer: coarse)').matches ? 4 : 9;
@@ -205,19 +208,37 @@ export function buildMeadow(scene, terrain, size, allowed) {
         const x = tx + i % span + .25 + .5 * rand();
         const z = tz + Math.floor(i / span) + .25 + .5 * rand();
         // Keep jittered roots inside the terrain sampler, including partial edge tiles.
-        if (Math.abs(x) >= extent - .5 || Math.abs(z) >= extent - .5 || !allowed(x, z)) continue;
+        if (Math.abs(x) >= extent - .5 || Math.abs(z) >= extent - .5) continue;
+        const field = allowed(x, z);
+        const distance = verge ? verge.distance(x, z) : Infinity;
+        const roadside = distance < 3;
+        if (distance < -.72 && !field) continue;
+        if (!field && !roadside) continue;
+        const random = field ? rand : edgeRand;
         const v = meadowValue(x / size + .5, z / size + .5);
         const scale = .32 + .93 * v;
-        const n = Math.ceil(density * (.25 + .85 * v));
-        for (let k = 0; k < Math.min(n, density); k++) {
-          const px = x + rand() - .5, pz = z + rand() - .5;
-          const layer = k < baseCount ? base[k] : layers[k - baseCount];
-          layer.push(px, pz, scale * (.68 + rand() * .45), rand());
+        // Stratify the mown strip. A smaller tuft needs more neighbours to hide bare patches.
+        const grid = density === 4 ? 3 : 4;
+        const n = field ? Math.min(density, Math.ceil(density * (.25 + .85 * v))) : grid * grid;
+        for (let k = 0; k < n; k++) {
+          const px = field ? x + rand() - .5 : tx + i % span + (k % grid + edgeRand()) / grid;
+          const pz = field ? z + rand() - .5 : tz + Math.floor(i / span) + (Math.floor(k / grid) + edgeRand()) / grid;
+          const tuft = scale * (.68 + random() * .45), rotation = random();
+          const d = roadside ? verge.distance(px, pz) : Infinity;
+          if (d < .115 || (!field && !verge.allowed(px, pz))) continue;
+          const index = field ? k : (k * 5) % density;
+          const layer = index < baseCount ? base[index] : layers[index - baseCount];
+          const taper = d >= 1.35 ? 1 : .56 + .44 * THREE.MathUtils.smoothstep(d, .1, 1.35);
+          layer.push(px, pz, tuft * taper, rotation);
         }
-        if (rand() < .044 && v > .40) {
-          const color = palette[Math.floor(rand() * palette.length)];
+        if (random() < (field ? .044 : .24) && v > (field ? .40 : .26)) {
+          const color = palette[Math.floor(random() * palette.length)];
           for (let k = 0; k < 3; k++) {
-            flowers.push([x + rand() - .5, z + rand() - .5, scale * (1.04 + rand() * .35), color]);
+            const px = x + random() - .5, pz = z + random() - .5;
+            const h = scale * (1.04 + random() * .35);
+            const d = roadside ? verge.distance(px, pz) : Infinity;
+            if (d < .34 || (!field && !verge.allowed(px, pz))) continue;
+            flowers.push([px, pz, h * (d < 1 ? .74 + .26 * d : 1), color]);
           }
         }
       }

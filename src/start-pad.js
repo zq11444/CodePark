@@ -31,7 +31,7 @@ function outline(center, radius, exit, side) {
 }
 
 // Append to the indexed main road, reusing its first cross-section. The painted
-// edge, asphalt and gravel are offsets of the same two curves.
+// edge, asphalt and bevel are offsets of the same two curves.
 export function appendStartPad({ positions, colors, indices }, { center, exit, radius, height, edgeLine, crown, lines }) {
   const origin = new THREE.Vector2(center.x, center.z);
   const right = outline(origin, radius, exit, 1);
@@ -42,7 +42,7 @@ export function appendStartPad({ positions, colors, indices }, { center, exit, r
     colors.push(...color);
     return positions.push(p.x, y, p.y) / 3 - 1;
   };
-  // The 9 columns are shoulder, grit, edge, lane, center, then mirrored.
+  // The 9 columns are shoulder, bevel, edge, lane, center, then mirrored.
   let previous = [0, 1, 2, 3, 4, 5, 6, 7, 8];
   let paint;
   for (let i = 0; i <= last; i++) {
@@ -64,11 +64,10 @@ export function appendStartPad({ positions, colors, indices }, { center, exit, r
         row[6] = row[2]; row[7] = row[1]; row[8] = row[0];
         continue;
       }
-      const grit = 0.23 + 0.04 * Math.sin(i * 2.12);
-      const tint = 1 + 0.15 * Math.sin(i * 2.12);
-      row[col + step] = vertex(offset(grit), roadY(col + step), [0.26 * tint, 0.19 * tint, 0.105 * tint]);
-      row[col + 2 * step] = vertex(offset(exit.sample.shoulder + 0.025 * Math.cos(i * 0.61)),
-        positions[(col + 2 * step) * 3 + 1], [0.135, 0.13, 0.048]);
+      const lip = [0.035, 0.04, 0.044];
+      row[col + step] = vertex(offset(exit.sample.shoulder * 0.58), roadY(col + step), lip);
+      row[col + 2 * step] = vertex(offset(exit.sample.shoulder),
+        positions[(col + 2 * step) * 3 + 1], lip);
     }
     if (paint) {
       const [[a, b], [c, d]] = stripe, [[e, f], [g, h]] = paint;
