@@ -4,7 +4,7 @@
  * 改这个文件就能更新 3D 场景里的里程碑和停车区：
  *   - date / title / description  会画在 3D 展板和底部询问卡片上
  *   - status: 'published'         彩色展板 + 可打开预览
- *   - status: 'coming_soon'       乡间告示亭 + 筹备海报和路锥，暂不开放预览
+ *   - status: 'coming_soon'       巡回放映巴士 + 筹备海报和路锥，暂不开放预览
  *   - previewImage                3D 展板首选网页截图（可选）；缺失/加载失败自动兜底绘制明亮卡片
  *   - url                         弹窗 iframe 加载的地址
  *   - x / z                       路侧停车框中心坐标（地面 180×180，边界 ±87.5）

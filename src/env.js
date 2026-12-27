@@ -7,7 +7,7 @@ import { appendStartPad } from './start-pad.js';
 import { mountRoadModel, roadEdgeDistance } from './road-model.js';
 import { mountLanterns } from './lantern.js';
 import {
-  GARAGE_X, GARAGE_Z, GARAGE_PAD_HALF_W, GARAGE_PAD_HALF_D, BOARD_BACK, BOARD_HALF_W
+  GARAGE_X, GARAGE_Z, GARAGE_PAD_HALF_W, GARAGE_PAD_HALF_D, BOARD_BACK, BOARD_HALF_W, BOARD_CLEAR_HALF_D
 } from './showcase.js';
 import { forestFloor } from './forest-floor.js';
 import { buildRiverbank } from './riverbank.js';
@@ -1636,7 +1636,6 @@ const PARKING_HALF_X = 5.2;          // 停车框 x±3.6 + 展板与车身余量
 const PARKING_HALF_Z = 4.6;
 export const ROUNDABOUT_RADIUS = 6.2;
 const GARAGE_CLEAR_MARGIN = 2;       // 水泥平台外扩 2 单位，门口也不能堆积木
-const BOARD_CLEAR_HALF_D = 1.4;      // 展板本体厚度 + 边框余量
 
 // P2-1 修复：车库整块水泥平台（不是只看停车判定框）一律清空。
 export function isInGaragePad(x, z, margin = 0) {
@@ -1738,11 +1737,13 @@ function buildStreetlights(lantern) {
     const t = (z - eyeZ) / (node.z + BOARD_BACK - eyeZ);
     return t > 0 && t < 1 && Math.abs(x - (eyeX + t * (node.x - eyeX))) < BOARD_HALF_W * t + 1.45;
   });
-  for (let i = 0; i < candidates && spots.length < 10; i++) {
+  // Larger stops can block the preferred side. Try the opposite shoulder for any missing lights.
+  for (let attempt = 0; attempt < candidates * 2 && spots.length < 10; attempt++) {
+    const i = attempt % candidates;
     const t = 0.10 + (i / (candidates - 1)) * 0.80;
     const p = roadCurve.getPointAt(t);
     const tan = roadCurve.getTangentAt(t);
-    const side = i % 2 === 0 ? 1 : -1;
+    const side = (i % 2 === 0 ? 1 : -1) * (attempt < candidates ? 1 : -1);
     const nx = -tan.z;
     const nz = tan.x;
     const x = p.x + nx * lateral * side;

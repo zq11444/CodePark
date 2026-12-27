@@ -6,8 +6,8 @@ import { mountGarageModel } from './garage-model.js';
 /* ============================================================
  * showcase.js · Bruno Simon 风格 3D 项目展架 + 路侧停车框
  * ------------------------------------------------------------
- * 陶瓦木亭和可替换的立体站名（整块展板注册为一个不可移动的静态 AABB，
- * 覆盖左右立柱、屏幕与背框，杜绝从中间穿模）、顶部标题灯牌、
+ * 巡回放映巴士和可替换的立体站名（整块展板注册为一个不可移动的静态 AABB，
+ * 覆盖车轮、屏幕与车身，杜绝从中间穿模）、顶部标题灯牌、
  * MeshBasicMaterial 明亮大屏（真实截图优先，兜底明亮卡片 / 筹备海报）、
  * 虚线停车框 + 地面箭头、可撞飞路锥。
  * 同时提供停车检测与展示视角目标点给主循环使用。
@@ -21,9 +21,10 @@ export const PARK_HALF_D = PARK_D / 2;
 const BOARD_W = 6.4;
 const BOARD_H = 4.0;
 const BOARD_CY = 3.0;
-// P2-1 修复：展板本体在停车框外侧 5.6 处，env.js 的草海/摆件净空必须一并排除。
-export const BOARD_BACK = PARK_HALF_D + 2.6;
-export const BOARD_HALF_W = BOARD_W / 2 + 0.6;
+// Keep the bus canopy outside the parking bay and reserve the full bumper-to-ladder span.
+export const BOARD_BACK = PARK_HALF_D + 3.15;
+export const BOARD_HALF_W = 5.7;
+export const BOARD_CLEAR_HALF_D = 2;
 
 const showcases = [];
 let targetScene = null;
@@ -437,7 +438,12 @@ function makeBoard(ctx, node, index) {
   const blogAccent = mountBlogSign(ctx.blogSign, node, group, screenMat);
   const accentMat = blogAccent ?? makeStandardBoard(ctx, node, group, published, x, z, screenMat);
   if (blogAccent) {
-    for (const side of [-1, 1]) ctx.makeStaticContactShadow(x + side * 3.45, z, .77, .34);
+    // Wheel centres in the bus mesh, rotated half a turn towards the parking bay.
+    for (const wheelX of [-3.70, 3.06]) {
+      for (const wheelZ of [-1.528, 1.041]) {
+        ctx.makeStaticContactShadow(x - wheelX, z - wheelZ, .82, .38);
+      }
+    }
   }
 
   // 真实截图优先；加载失败保留上面的兜底卡片/维护页
@@ -462,7 +468,7 @@ function makeBoard(ctx, node, index) {
   ctx.scene.add(group);
   ctx.makeStaticContactShadow(x, z, 2.6, 0.26);
 
-  // 一整块静态 AABB：直接由真实世界矩阵求出，覆盖左右立柱、屏幕、背框和横梁，
+  // 一整块静态 AABB：直接由真实世界矩阵求出，覆盖放映车与通用展板，
   // 已发布与筹备中的展板都注册。小车双圆与被撞飞的积木/字母都会被整块挡住。
   group.updateMatrixWorld(true);
   const bounds = new THREE.Box3().setFromObject(group);
@@ -522,8 +528,8 @@ export function findActiveShowcase(carPosition, nodes = TIMELINE_NODES) {
 export function getShowcaseView(node) {
   return {
     station: true,
-    position: new THREE.Vector3(node.x + 1.5, 5.2, node.z - 6.6),
-    lookAt: new THREE.Vector3(node.x, 3.55, node.z + BOARD_BACK)
+    position: new THREE.Vector3(node.x - 6.2, 6.2, node.z - 10.35),
+    lookAt: new THREE.Vector3(node.x, 3.42, node.z + BOARD_BACK)
   };
 }
 

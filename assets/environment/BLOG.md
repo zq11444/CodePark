@@ -1,6 +1,6 @@
-# 三站共用的乡间告示亭
+# 三站共用的巡回放映巴士
 
-第一站是带陶瓦、木构山墙、手写招牌、信箱和藤蔓的乡间告示亭。造型由项目脚本生成，氛围参考[吉卜力公园的魔女之谷](https://ghibli-park.jp/about/majonotani.html)。
+三站共用长头客车、木门、行李架和卷幕。周边草和野花沿用园区草甸，模型只包含巴士。每站的木招牌、门牌编号、底部铭牌和配色由 [建模脚本](../../tools/build_blog_sign.py) 中的 `STATIONS` 定义。
 
 编辑 [Blender 原稿](../../resources/sign/codepark-stations.blend) 并保存后，在仓库根目录执行以下命令。示例使用 Blender 5.3。
 
@@ -11,11 +11,10 @@ node --test test/blog-sign.test.mjs
 
 运行 `blender --background --factory-startup --python-exit-code 1 --python tools/build_blog_sign.py` 会从脚本重建并覆盖原稿和 GLB，请先另存手工改动。
 
-保留 CodePark Blog 集合的八个共用网格、三对 Blog_Name 和 Blog_Caption、顶点色、木材与屏幕 UV。Station previews 集合仅供对照。导出脚本将各组文字移回原点，游戏按 stationTitle 匹配项目名，忽略末尾的“（筹备中）”。第一站还会校验域名。匹配失败时，网页改用通用展板。碰撞范围由世界包围盒计算。
+保留 CodePark Blog 集合的九个共用网格、三对 Blog_Name 和 Blog_Caption、顶点色及屏幕 UV。Station previews 集合仅供对照。导出时各组文字回到原点。游戏按 Blog_Name 的 stationTitle 匹配项目名，忽略末尾的“（筹备中）”，并从 enamel 和 stripe 属性读取车漆和篷布颜色。第一站还会校验域名。匹配失败时，网页改用通用展板。碰撞范围由世界包围盒计算。
 
-屏幕为 6.4 × 4 米。已发布项目从 `src/projects.js` 的 previewImage 加载截图。两张筹备海报由 `src/showcase.js` 的 makeMaintenanceTexture 绘制，分别对应 valley 和 balloon。Blender 内嵌建模时的截图及海报，更新时需同步替换并重新打包。
+车侧卷幕宽 4.87 米，宽高比为 16∶10。已发布项目从 `src/projects.js` 的 previewImage 加载截图。第三站的热气球海报由 `src/showcase.js` 的 makeMaintenanceTexture 绘制。Blender 内嵌建模时的截图及海报，更新时需同步替换并重新打包。
 
 ## 素材
 
-- [Poly Haven · Pine Wood Table](https://polyhaven.com/a/wood_table)，[CC0](https://polyhaven.com/license)。使用 1K 漫反射贴图 wood_table_diff_1k.jpg。
 - [Ma Shan Zheng](https://github.com/google/fonts/tree/main/ofl/mashanzheng)，Google Fonts 提供的两个站名字体子集，见 [OFL 1.1](../../resources/sign/OFL.txt)。拉丁字形沿用 [车库](GARAGE.md) 的 Fugaz One。导出时字形已转为网格。

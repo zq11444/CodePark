@@ -524,7 +524,7 @@ globalThis.__roadSamples = samples.map((p) => [p.x, p.z]);
   'const GARAGE_X = -19; const GARAGE_Z = -8;\n' +
   'const GARAGE_PAD_HALF_W = 7; const GARAGE_PAD_HALF_D = 6.2;\n' +
   'const GARAGE_CLEAR_MARGIN = 2;\n' +
-  'const BOARD_BACK = 5.6; const BOARD_HALF_W = 3.8; const BOARD_CLEAR_HALF_D = 1.4;\n' +
+  'const BOARD_BACK = 6.15; const BOARD_HALF_W = 5.7; const BOARD_CLEAR_HALF_D = 2;\n' +
   'const roadSamples = globalThis.__roadSamples;\n' +
   'const isPondEnabled = globalThis.__pondWorldApi.isPondEnabled;\n' +
   'const isInPondReserve = globalThis.__pondWorldApi.isInPondReserve;\n' +
@@ -541,9 +541,9 @@ check('GARAGE platform plus 2-unit margin is fully excluded',
   clearApi.isInGaragePad(-19, -16) && !clearApi.isInGaragePad(-30, -8));
 check('START roundabout and showcase boards are excluded from placement',
   clearApi.isInStartRoundabout(0, 0) &&
-  clearApi.isInShowcaseBoard(TIMELINE_NODES[0].x, TIMELINE_NODES[0].z + 5.6) &&
+  clearApi.isInShowcaseBoard(TIMELINE_NODES[0].x, TIMELINE_NODES[0].z + 6.15) &&
   !clearApi.canPlaceProp(-19, -8, 0) &&
-  !clearApi.canPlaceProp(TIMELINE_NODES[0].x, TIMELINE_NODES[0].z + 5.6, 0));
+  !clearApi.canPlaceProp(TIMELINE_NODES[0].x, TIMELINE_NODES[0].z + 6.15, 0));
 check('far open grass is accepted', clearApi.canPlaceProp(70, -70, 1));
 check('former pond site is freed from placement exclusion and pond build call is removed',
   clearApi.canPlaceProp(-36, 20, 0) && clearApi.canPlaceProp(-30, 20, 0) &&

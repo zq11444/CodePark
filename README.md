@@ -62,13 +62,13 @@ blender --background resources/lamps/codepark-lantern.blend --python-exit-code 1
 node --test test/roads.test.mjs
 ```
 
-### 项目展示牌
+### 巡回放映巴士
 
-三站共用 [Blender 原稿](resources/sign/codepark-stations.blend)，分别展示博客截图、山谷海报和热气球海报。更换博客截图只需替换 `assets/blog-preview.png`，建议保持 16∶10。修改立体字、屋檐或支架时，请参阅[立牌资源和导出步骤](assets/environment/BLOG.md)。
+三站共用 [Blender 原稿](resources/sign/codepark-stations.blend)，分别展示两张网站截图和一张热气球海报。更换博客截图只需替换 `assets/blog-preview.png`，建议保持 16∶10。修改立体字、遮阳篷或车身时，请参阅[放映车资源和导出步骤](assets/environment/BLOG.md)。
 
 ### 换车车库
 
-起点旁的[乡间换车站](resources/garage/codepark-garage.blend) 与博客立牌共用藤蔓和花朵的建模方法。陶瓦棚下设有维修间、复古油泵和双向换车位。浏览器读取独立的 [GLB](assets/environment/codepark-garage.glb) 及本地地坪贴图。编辑模型时请参阅[车库资源、碰撞范围和导出步骤](assets/environment/GARAGE.md)。
+起点旁的[乡间换车站](resources/garage/codepark-garage.blend)使用陶瓦和木梁。陶瓦棚下设有维修间、复古油泵和双向换车位。浏览器读取独立的 [GLB](assets/environment/codepark-garage.glb) 及本地地坪贴图。编辑模型时请参阅[车库资源、碰撞范围和导出步骤](assets/environment/GARAGE.md)。
 
 ### 景观公路
 

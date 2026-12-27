@@ -1040,7 +1040,7 @@ function updateCamera(dt) {
   } else if (showcaseView?.station && showcaseBlend > .001) {
     const w = window.innerWidth, h = window.innerHeight;
     const beside = w >= 760 && w > h;
-    const fit = beside ? Math.min(1, camera.aspect * .61) : Math.min(.58, camera.aspect * .91);
+    const fit = beside ? Math.min(1.32, camera.aspect * .65) : Math.min(.82, camera.aspect * .96);
     camera.zoom = 1 + (fit - 1) * showcaseBlend;
     camera.setViewOffset(w, h, beside ? .16 * w * showcaseBlend : 0,
       beside ? 0 : .16 * h * showcaseBlend, w, h);
