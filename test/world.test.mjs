@@ -117,7 +117,7 @@ function rectDist(px, pz, cx, cz, hw, hd) {
 for (const node of TIMELINE_NODES) {
   let min = Infinity;
   for (const p of samples) min = Math.min(min, rectDist(p.x, p.z, node.x, node.z, 3.6, 3.0));
-  check(`${node.title}: road edge clears parking bay`, min > 1.72 + 0.5);
+  check(`${node.title}: full main road and shoulder clear parking bay`, min > 3.2 + 0.7);
 }
 
 // 等弧长采样：相邻采样点间距应基本一致，不能有的地方密有的地方疏
@@ -179,7 +179,8 @@ check('screen has no counter-rotating Y flip',
   !/screen\.rotation\.y\s*=\s*Math\.PI/.test(showSrc));
 check('group faces oncoming car', /group\.rotation\.y = Math\.PI/.test(showSrc));
 check('previewImage fallback present', /node\.previewImage/.test(showSrc) && /makeBlogCardTexture/.test(showSrc));
-check('maintenance page is white', /makeMaintenanceTexture[\s\S]{0,200}#ffffff/.test(showSrc));
+check('upcoming projects use landscape posters with a visible status',
+  /makeMaintenanceTexture[\s\S]*?fillText\('筹备中'/.test(showSrc) && /node\.poster === 'balloon'/.test(showSrc));
 check('3D A-frame sign is completely removed',
   !/makeAFrame/.test(showSrc) && !/\[ESC\]/.test(showSrc));
 check('board registers one full-width static AABB from real world bounds',
@@ -488,7 +489,7 @@ check(`whole road has no kink (max ${maxTurn.toFixed(1)}deg)`, maxTurn < 26);
 
 // ---------- 8. 道路净空：障碍/岩石/树/积木不得压在公路或停车框 ----------
 const clearFns = [
-  'nearRoad', 'isInGaragePad', 'isInStartRoundabout', 'isInShowcaseBoard',
+  'nearRoad', 'isInGaragePad', 'isInStartRoundabout', 'isInEndRoundabout', 'isInShowcaseBoard',
   'isInParkingZone', 'isInExcludedArea', 'canPlaceProp', 'findClearSpot'
 ]
   .map((name) => {
@@ -519,6 +520,7 @@ globalThis.__roadSamples = samples.map((p) => [p.x, p.z]);
   `const ROAD_CLEARANCE = ${roadClearance};\n` +
   'const PARKING_HALF_X = 5.2; const PARKING_HALF_Z = 4.6;\n' +
   'const ROUNDABOUT_RADIUS = 6.2;\n' +
+  'const endRound = { x: TIMELINE_NODES[2].roadX - 7.5, z: TIMELINE_NODES[2].roadZ + 8 };\n' +
   'const GARAGE_X = -19; const GARAGE_Z = -8;\n' +
   'const GARAGE_PAD_HALF_W = 7; const GARAGE_PAD_HALF_D = 6.2;\n' +
   'const GARAGE_CLEAR_MARGIN = 2;\n' +
@@ -752,7 +754,7 @@ check('garage parking box detects its center and rejects outside points',
   garageApi.findActiveGarage({ x: -19 + 4, z: -8 }) === null);
 check('main.js builds garage, switches camera and syncs vehicle on select',
   /buildGarage\(worldCtx\)/.test(mainSrc) &&
-  /showcaseView = getGarageView\(\)/.test(mainSrc) &&
+  /showcaseView = getGarageView\(car.position\)/.test(mainSrc) &&
   /findActiveGarage\(car\.position\)/.test(mainSrc) &&
   /switchVehicle\(v\.id\)/.test(mainSrc));
 check('G key and garage button open the minimal vehicle picker',
@@ -980,8 +982,9 @@ check('no ground/air light decals remain in vehicles, env or main',
   !/makeSoftBeamTexture|lightCone|airLights/.test(vehiclesSrc) &&
   !/lightCone|airLights/.test(mainSrc));
 check('streetlights are instanced, collision-isolated and lamp-head linked',
-  /function buildStreetlights\(\)/.test(envSrc) &&
-  /buildStreetlights\(\);/.test(envSrc) &&
+  /function buildStreetlights\(lantern\)/.test(envSrc) &&
+  /buildStreetlights\(ctx\.lantern\);/.test(envSrc) &&
+  /mountLanterns\(scene, lantern, spots, streetlightHeads\)/.test(envSrc) &&
   /lampPosts\.push\(\{ x, z, radius: 0\.24, kind: 'streetlight' \}\)/.test(envSrc) &&
   /lampPosts = ctx\.lampPosts \|\| \[\]/.test(envSrc) &&
   /export function getStreetlightHeads\(\)/.test(envSrc) &&
@@ -1120,7 +1123,8 @@ check('preview modal and garage picker own focus and mark the background inert',
   /setInertBackground\(modal\);/.test(mainSrc) &&
   /setInertBackground\(vehicleCard\);/.test(mainSrc) &&
   /e\.code === 'Tab'\) trapFocusIn\(modal, e\)/.test(mainSrc) &&
-  /e\.code === 'Escape'\) \{\s*closeVehiclePicker\(\);\s*\/\/[^\n]*\n\s*if \(showcaseNode === GARAGE_SPOT\) exitShowcase\(\);/.test(mainSrc) &&
+  /e\.code === 'Escape'\) \{\s*closeVehiclePicker\(\);/.test(mainSrc) &&
+  /if \(showcaseNode === GARAGE_SPOT\) exitShowcase\(\);/.test(fnFrom(mainSrc, 'closeVehiclePicker')) &&
   /lastModalOpener/.test(mainSrc) && /pickerOpener/.test(mainSrc));
 check('touch UI exposes semantics and keyboard control when active',
   /ui\.removeAttribute\('aria-hidden'\)/.test(mainSrc) &&

@@ -1,10 +1,12 @@
+import { loadBlogSign } from './blog-sign.js';
+import { loadLantern } from './lantern.js';
 import * as THREE from 'three';
 import { TIMELINE_NODES } from './projects.js';
 import {
   GROUND_SIZE, LIMIT, buildEnvironment, makeContactShadow, makeStaticContactShadow,
   makeCarContactShadow, makeWheelContactShadows, updateTrees, syncObstacleInstances,
   isInParkingZone, applySkyMood, streetlightLens, setStreetlightMood, getStreetlightHeads,
-  getTerrainHeightAt, getRoadInfoAt
+  getTerrainHeightAt, getRoadInfoAt, isOnTurnaround
 } from './env.js';
 import {
   buildSiteTitleSculpture, knockDownLetter, syncLetterCollision, updateFallenLetters, letterOBB,
@@ -13,6 +15,7 @@ import {
 import {
   buildShowcases, updateShowcases, findActiveShowcase, getShowcaseView,
   buildGarage, findActiveGarage, getGarageView, GARAGE_SPOT, GARAGE_X, GARAGE_Z,
+  GARAGE_PAD_HALF_W, GARAGE_PAD_HALF_D,
   setShowcaseNightGlow
 } from './showcase.js';
 import { VEHICLES, getVehicleSpec, buildVehicle, preloadVehicles, collisionFromSpec, getWeightTransferRoll } from './vehicles.js';
@@ -28,6 +31,8 @@ import { preloadOrchard, updateTreeFocus } from './orchard.js';
 import { preloadMeadow, updateMeadow } from './meadow.js';
 import { updateWoodland } from './woodland.js';
 import { preloadEnvironmentKit } from './environment-assets.js';
+import { loadRoadModel } from './road-model.js';
+import { loadGarageModel } from './garage-model.js';
 
 const ACTIVE_CAMERA_PRESET = CAMERA_PRESETS.driving;
 
@@ -114,6 +119,11 @@ function registerStaticBox(minX, minZ, maxX, maxZ, kind = 'showcase') {
 }
 
 function syncObstacleBox(o) {
+  if (o.groundOffset !== undefined) {
+    o.minY = getTerrainHeightAt(o.x, o.z) + o.groundOffset;
+    o.maxY = o.minY + o.h;
+    o.mesh.position.set(o.x, o.minY + o.h / 2, o.z);
+  }
   o.box.min.set(o.x - o.w / 2, o.minY, o.z - o.d / 2);
   o.box.max.set(o.x + o.w / 2, o.maxY, o.z + o.d / 2);
 }
@@ -150,17 +160,23 @@ if (ENABLE_POSTPROCESS) {
 // ------------------------------------------------------------
 // 3. 世界搭建（其余模块只接收 context，不反向依赖 main.js）
 // ------------------------------------------------------------
-const worldCtx = {
-  scene, renderer, obstacles, trees, lampPosts,
-  registerStaticPedestal, registerStaticBox, makeContactShadow, makeStaticContactShadow, syncObstacleBox
-};
-const vegetationReady = Promise.all([preloadMeadow(), preloadOrchard()]);
-await preloadEnvironmentKit();
-await vegetationReady;
-const updateWildlife = buildEnvironment(worldCtx);
-buildSiteTitleSculpture(worldCtx);
-buildShowcases(worldCtx);
-buildGarage(worldCtx);
+let garage;
+let updateWildlife;
+{
+  const assetsReady = Promise.all([
+    loadRoadModel(), loadGarageModel(), loadBlogSign(), loadLantern(), preloadMeadow(), preloadOrchard()
+  ]);
+  await preloadEnvironmentKit();
+  const [roadModel, garageModel, blogSign, lantern] = await assetsReady;
+  const worldCtx = {
+    scene, renderer, obstacles, trees, lampPosts, roadModel, garageModel, blogSign, lantern,
+    registerStaticPedestal, registerStaticBox, makeContactShadow, makeStaticContactShadow, syncObstacleBox
+  };
+  updateWildlife = buildEnvironment(worldCtx);
+  buildSiteTitleSculpture(worldCtx);
+  buildShowcases(worldCtx);
+  garage = buildGarage(worldCtx);
+}
 
 // P2-1：尘土池只有 1 个 InstancedMesh / 1 个 draw call，材质复用 P0 风格化 shader。
 const dust = createDustPool(scene);
@@ -444,11 +460,12 @@ function applyMood(mood) {
     updateNightLighting({
       lamps: getStreetlightHeads().map(p => ({
         x: p.x, y: p.y, z: p.z, w: MOODS[mood].lamp
-      }))
+      })).concat((garage?.lights ?? []).map(p => ({ ...p, w: MOODS[mood].lamp * .65 })))
     });
   }, immediate);
   const night = mood === 'night';
   setShowcaseNightGlow(night);
+  garage?.setLighting(MOODS[mood].lamp);
   applyVehicleLights();
   const btn = document.querySelector('#btnMood');
   if (btn) {
@@ -945,6 +962,7 @@ let showcaseNode = null;
 let showcaseView = null;
 let showcaseDwell = 0;
 let showcaseBlend = 0;
+const garageOffset = new THREE.Vector2();
 const reduceMotionQuery = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
 
 function desiredCameraPosition(out) {
@@ -1005,6 +1023,25 @@ function updateCamera(dt) {
   }
   camera.lookAt(lookAtTarget);
 
+  // Frame the car in the space left beside (or above) the picker.
+  if (showcaseView?.garage && showcaseBlend > .001) {
+    const fit = clamp(camera.aspect * 1.1, .49, garageOffset.y ? .56 : .90);
+    camera.zoom = 1 + (fit - 1) * showcaseBlend;
+    camera.setViewOffset(window.innerWidth, window.innerHeight,
+      garageOffset.x * showcaseBlend, garageOffset.y * showcaseBlend,
+      window.innerWidth, window.innerHeight);
+  } else if (showcaseView?.station && showcaseBlend > .001) {
+    const w = window.innerWidth, h = window.innerHeight;
+    const beside = w >= 760 && w > h;
+    const fit = beside ? Math.min(1, camera.aspect * .61) : Math.min(.58, camera.aspect * .91);
+    camera.zoom = 1 + (fit - 1) * showcaseBlend;
+    camera.setViewOffset(w, h, beside ? .16 * w * showcaseBlend : 0,
+      beside ? 0 : .16 * h * showcaseBlend, w, h);
+  } else if (camera.view?.enabled) {
+    camera.zoom = 1;
+    camera.clearViewOffset();
+  }
+
   if (cameraShakeTime > 0) {
     cameraShakeTime = Math.max(0, cameraShakeTime - dt);
     const t = 1 - cameraShakeTime / SHAKE_DURATION;
@@ -1040,10 +1077,11 @@ let dustTimer = 0;
 
 // 草地和碎石土路会留下车辙/扬尘；铺装主路、停车框和 GARAGE 水泥台上不冒土。
 function isOnGrass(x, z) {
+  if (isOnTurnaround(x, z)) return false;
   const road = getRoadInfoAt(x, z);
   if (road && road.onRoad && road.kind === 'main') return false;
   return !isInParkingZone(x, z, 0.7) &&
-    !(Math.abs(x - GARAGE_X) < 5.4 && Math.abs(z - GARAGE_Z) < 6.0);
+    !(Math.abs(x - GARAGE_X) < GARAGE_PAD_HALF_W && Math.abs(z - GARAGE_Z) < GARAGE_PAD_HALF_D);
 }
 
 // 把车身局部轮心旋到世界坐标：x' = lx*cos + lz*sin，z' = -lx*sin + lz*cos。
@@ -1302,9 +1340,6 @@ function updateNodeProximity(dt) {
   if (inGarage && ready && !activeNode && garageEntryPending) {
     showcaseDwell += dt;
     if (showcaseDwell > 0.4 && showcaseNode !== GARAGE_SPOT) {
-      garageEntryPending = false;
-      showcaseNode = GARAGE_SPOT;
-      showcaseView = getGarageView();
       if (audio.ready) audio.playUi('enter');
       openVehiclePicker(true);
     }
@@ -1540,19 +1575,35 @@ function updateVehicleHud() {
   }
 }
 
+function frameGarage() {
+  if (window.innerWidth > window.innerHeight && window.innerWidth >= 760) {
+    garageOffset.set(vehicleCard.offsetWidth / 2 + 12, 0);
+  } else {
+    garageOffset.set(0, vehicleCard.offsetHeight / 2 + 16);
+  }
+}
+
 function openVehiclePicker(fromGarage) {
   closeHudPanel();
   if (modalOpen || vehiclePickerOpen) return;
+  fromGarage = fromGarage || !!findActiveGarage(car.position);
+  if (fromGarage) {
+    garageEntryPending = false;
+    showcaseNode = GARAGE_SPOT;
+    showcaseView = getGarageView(car.position);
+  }
   pickerOpener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   vehiclePickerOpen = true;
   speed = 0;
   for (const k of handled) keys[k] = false;
+  vehicleCard.classList.toggle('in-garage', fromGarage);
   vehicleCard.classList.add('is-visible');
   setInertBackground(vehicleCard);
   vehicleHintEl.textContent = fromGarage
     ? '已停入车库，选好座驾后即可继续驾驶'
     : '选择车型即可换车';
   updateVehicleHud();
+  if (fromGarage) frameGarage();
   const current = vehicleList.querySelector('.vehicle-option.is-active') || vehicleList.querySelector('.vehicle-option');
   if (current) focusWhenVisible(current, () => vehiclePickerOpen);
 }
@@ -1560,6 +1611,7 @@ function openVehiclePicker(fromGarage) {
 function closeVehiclePicker(restoreFocus = true) {
   if (!vehiclePickerOpen) return;
   vehiclePickerOpen = false;
+  if (showcaseNode === GARAGE_SPOT) exitShowcase();
   vehicleCard.classList.remove('is-visible');
   setInertBackground(null);
   const opener = pickerOpener;
@@ -1602,8 +1654,6 @@ window.addEventListener('keydown', (e) => {
   if (vehiclePickerOpen) {
     if (e.code === 'Escape') {
       closeVehiclePicker();
-      // 从车库框自动弹出的选车卡：关掉后把镜头还给车；站卡/车库卡打开时按 G 呼出的选车卡则不动它们的镜头。
-      if (showcaseNode === GARAGE_SPOT) exitShowcase();
       e.preventDefault();
       return;
     }
@@ -2013,6 +2063,7 @@ function animate() {
   updateNodeProximity(dt);
   updateShowcases();
   updateCamera(dt);
+  garage?.trackCar(car.position, showcaseView?.garage ? 1 - showcaseBlend : 1);
   updateMeadow(camera.position, car.position);
   updateWoodland(camera.position);
   updateTreeFocus(car.position);
@@ -2034,6 +2085,7 @@ function animate() {
 }
 
 window.addEventListener('resize', () => {
+  if (showcaseNode === GARAGE_SPOT) frameGarage();
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));

@@ -2,12 +2,12 @@
  * terrain.js · 主场景确定性高度场
  * ------------------------------------------------------------
  * 不依赖 DOM / Three.js，便于 Node 测试和浏览器共享同一套高度：
- * 1. 中央营地低地（r < 50 基本保持 0，不破坏已有 y=0 硬质设施）；
+ * 1. 中央营地低地，外围逐渐起伏；
  * 2. 外围山丘群 + 边界山脊，给出非平原轮廓；
  * 3. 设施平台整平（pads）；
  * 4. 河道下切（river）；
  * 5. 主路 / 碎石路廊道按设计高程切坡（roads）。
- * 造型固定、无外部高度图；采样只做简单的最近样本距离判断。
+ * 路基沿中心线段连续插值，轮胎接触点另按渲染三角面取高。
  * ============================================================ */
 
 export const TERRAIN_SIZE = 180;
@@ -60,18 +60,21 @@ function ellipseBump(x, z, cx, cz, rx, rz, amp) {
  */
 export function baseTerrainHeight(x, z) {
   const radius = Math.hypot(x, z);
-  // 中心 38m 内是营地低地（保留全部原 y=0 玩法设施），38–54m 过渡抬升。
-  const centerGate = smoothstep(38, 54, radius);
+  const centerGate = smoothstep(16, 37, radius);
 
   let hills = 0;
-  hills += ellipseBump(x, z, 26, 28, 16, 12, 0.85);   // 主路东侧的中景小丘
-  hills += ellipseBump(x, z, 52, 38, 35, 28, 1.55);   // 东部草甸缓丘
+  // 主路两侧的坡顶错开，保留通往展位的视线和一条较低的草谷。
+  hills += ellipseBump(x, z, 24, 23, 20, 16, 2.4);
+  hills += ellipseBump(x, z, -14, 29, 19, 16, 1.65);
+  hills += ellipseBump(x, z, -27, 18, 18, 14, -0.65);
+  hills += ellipseBump(x, z, -48, 24, 20, 17, 2.15);
+  hills += ellipseBump(x, z, 52, 38, 35, 28, 2.65);   // 东部草甸缓丘
   hills += ellipseBump(x, z, 68, 72, 24, 20, 1.25);   // 东/北山脚
   hills += ellipseBump(x, z, 34, -56, 34, 22, 1.65);  // 南部岩丘
   hills += ellipseBump(x, z, -18, -66, 28, 18, 1.00); // 西南低丘
   hills += ellipseBump(x, z, -72, -8, 24, 34, 1.25);  // 西侧林坡
-  hills += ellipseBump(x, z, -60, 62, 34, 24, 1.85);  // 西北松林坡
-  hills += ellipseBump(x, z, -20, 76, 28, 16, 1.05);  // 北侧松林脊
+  hills += ellipseBump(x, z, -58, 54, 31, 22, 2.55);  // 西北松林坡
+  hills += ellipseBump(x, z, -20, 76, 28, 16, 2.05);  // 北侧松林脊
   hills += (valueNoise(x * 0.035 + 11.3, z * 0.035 - 4.2) - 0.5) * 0.95;
   hills += (valueNoise(x * 0.09 + 3.1, z * 0.09 + 8.7) - 0.5) * 0.28;
   hills *= centerGate;
@@ -83,7 +86,33 @@ export function baseTerrainHeight(x, z) {
   hills += edgeInfluence * edgeNoise * 2.3;
 
   const taper = 1 - smoothstep(87.5, 90, edge);
-  return Math.max(-0.2, hills * taper);
+  return Math.max(-0.65, hills * taper);
+}
+
+// 垂足在相邻中心线样本之间移动，避免车辆每跨过半个采样间距就跳一级。
+function projectRoad(samples, x, z) {
+  if (samples.length === 1) return nearestSample(samples, x, z);
+  let best = Infinity, index = 0, t = 0;
+  for (let i = 0; i < samples.length - 1; i++) {
+    const a = samples[i], b = samples[i + 1];
+    const dx = b.x - a.x, dz = b.z - a.z;
+    const u = clamp01(((x - a.x) * dx + (z - a.z) * dz) / (dx * dx + dz * dz || 1));
+    const d2 = (x - a.x - u * dx) ** 2 + (z - a.z - u * dz) ** 2;
+    if (d2 < best) {
+      best = d2;
+      index = i;
+      t = u;
+    }
+  }
+  const a = samples[index], b = samples[index + 1];
+  const mix = (v, w) => v + t * (w - v);
+  return {
+    index: index + Math.round(t), distance: Math.sqrt(best),
+    sample: {
+      x: mix(a.x, b.x), z: mix(a.z, b.z), y: mix(a.y, b.y), kind: a.kind,
+      halfWidth: mix(a.halfWidth, b.halfWidth), shoulder: mix(a.shoulder, b.shoulder)
+    }
+  };
 }
 
 function nearestSample(samples, x, z) {
@@ -120,6 +149,7 @@ export function createTerrainField({
       name: road.name || '',
       halfWidth: road.halfWidth ?? 1.72,
       shoulder: road.shoulder ?? 0.5,
+      verge: road.verge ?? 0,
       blend: road.blend ?? 3.2,
       kind: road.kind || 'road',
       samples: road.samples.map((sample) => ({
@@ -191,10 +221,10 @@ export function createTerrainField({
     let coreBest = Infinity;
     const blends = [];
     for (const road of roadList) {
-      const nearest = nearestSample(road.samples, x, z);
+      const nearest = projectRoad(road.samples, x, z);
       const sample = nearest.sample;
       if (!sample) continue;
-      const core = sample.halfWidth + sample.shoulder;
+      const core = sample.halfWidth + sample.shoulder + road.verge;
       if (nearest.distance <= core) {
         if (nearest.distance < coreBest) {
           coreBest = nearest.distance;
@@ -236,10 +266,11 @@ export function createTerrainField({
   function roadInfoAt(x, z) {
     let best = null;
     for (const road of roadList) {
-      const nearest = nearestSample(road.samples, x, z);
+      const nearest = projectRoad(road.samples, x, z);
       if (!nearest.sample) continue;
       const core = nearest.sample.halfWidth + nearest.sample.shoulder;
-      if (!best || nearest.distance < best.distance) {
+      // 岔口处支路起点的圆形判定范围会伸进主路，铺装主路优先。
+      if (!best || nearest.distance - core < best.edgeDistance) {
         best = {
           road: road.name,
           kind: road.kind,
@@ -249,6 +280,7 @@ export function createTerrainField({
           edgeDistance: nearest.distance - core,
           onRoad: nearest.distance <= core
         };
+        if (best.onRoad && road.kind === 'main') return best;
       }
     }
     return best;
@@ -279,5 +311,49 @@ export function terrainMeshSampler(geometry, size) {
       ).normalize();
     }
     return pos.getY(corner)*wa + pos.getY(b)*wb + pos.getY(c)*wc;
+  };
+}
+
+// 不规则的道路和圆盘不能按地形网格寻址。预分桶后，车轮只需检查所在
+// 4m 方格中的三角形；高度直接来自路拱、车辙和路肩的实际顶点。
+export function drivingSurfaceSampler(ground, geometries) {
+  const cell = 4;
+  const stride = Math.ceil(TERRAIN_SIZE / cell) + 1;
+  const bin = x => Math.floor((x + TERRAIN_HALF) / cell);
+  const buckets = new Map();
+  for (const geometry of geometries) {
+    const p = geometry.attributes.position, indices = geometry.index.array;
+    for (let i = 0; i < indices.length; i += 3) {
+      const a = indices[i], b = indices[i + 1], c = indices[i + 2];
+      const x = p.getX(a), y = p.getY(a), z = p.getZ(a);
+      const bx = p.getX(b) - x, bz = p.getZ(b) - z;
+      const cx = p.getX(c) - x, cz = p.getZ(c) - z;
+      const det = bx * cz - bz * cx;
+      if (Math.abs(det) < 1e-9) continue;
+      const face = { x, y, z, bx, bz, cx, cz, by: p.getY(b) - y, cy: p.getY(c) - y, det };
+      const x0 = bin(x + Math.min(0, bx, cx)), x1 = bin(x + Math.max(0, bx, cx));
+      const z0 = bin(z + Math.min(0, bz, cz)), z1 = bin(z + Math.max(0, bz, cz));
+      for (let row = z0; row <= z1; row++) {
+        for (let col = x0; col <= x1; col++) {
+          const key = row * stride + col;
+          if (!buckets.has(key)) buckets.set(key, []);
+          buckets.get(key).push(face);
+        }
+      }
+    }
+  }
+  return (x, z) => {
+    let y = ground(x, z);
+    const faces = buckets.get(bin(z) * stride + bin(x));
+    if (!faces) return y;
+    for (const f of faces) {
+      const dx = x - f.x, dz = z - f.z;
+      const u = (dx * f.cz - dz * f.cx) / f.det;
+      const v = (dz * f.bx - dx * f.bz) / f.det;
+      if (u >= -1e-6 && v >= -1e-6 && u + v <= 1.000001) {
+        y = Math.max(y, f.y + f.by * u + f.cy * v);
+      }
+    }
+    return y;
   };
 }

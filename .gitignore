@@ -3,3 +3,5 @@
 /shots/
 /.superpowers/
 /.impeccable/
+
+__pycache__/

@@ -481,6 +481,44 @@ body:has(#projects:popover-open) .route svg:last-child { transform: rotate(180de
 .vehicle-option__text small, .vehicle-card__hint { font-size: 13px; color: #bdd2cb; }
 .vehicle-card__hint { text-align: center; }
 
+/* 留出车位视窗，换车时能看到整辆车。 */
+.vehicle-card.in-garage {
+  bottom: 14px;
+  max-height: 44dvh;
+  background: #112d32f5;
+  border-color: #8cd6c477;
+}
+.vehicle-card.in-garage .vehicle-card__tag { color: #ffca71; }
+.vehicle-card.in-garage .is-active { border-color: #83dabb; background: #85ebc91f; }
+@media (orientation: portrait), (max-width: 759px) {
+  .vehicle-card.in-garage {
+    display: flex;
+    flex-direction: column;
+    padding: 12px 16px;
+    overflow: hidden;
+  }
+  .in-garage .vehicle-card__list {
+    overflow-y: auto;
+    gap: 4px;
+    margin: 6px -4px;
+    padding: 4px;
+    scrollbar-width: thin;
+    scrollbar-color: #71b6aa transparent;
+  }
+  .in-garage .vehicle-option { padding: 4px 12px; line-height: 1.26; }
+}
+@media (orientation: landscape) and (min-width: 760px) {
+  .vehicle-card.in-garage {
+    left: auto;
+    right: var(--edge);
+    bottom: 50%;
+    width: min(380px, 33vw);
+    padding: clamp(12px, 1.3vw, 20px);
+    max-height: calc(100dvh - 40px);
+    transform: translateY(50%);
+  }
+}
+
 .modal {
   position: fixed;
   inset: 0;
@@ -791,5 +829,15 @@ body:has(.node-card.is-visible) :is(.quick, .gauge) { visibility: hidden; }
 
   .loading__road::before {
     animation: none;
+  }
+}
+
+@media (orientation: landscape) and (min-width: 760px) {
+  .node-card, .node-card.is-visible {
+    left: auto;
+    right: var(--edge);
+    bottom: 46%;
+    width: min(350px, 31vw);
+    transform: translateY(50%);
   }
 }

@@ -312,6 +312,9 @@ const VERT_BODY = /* glsl */`
 // ------------------------------------------------------------
 const FRAG_HEAD = /* glsl */`
 varying vec3 vStylWorldPos;
+#ifdef GARAGE_SIGHTLINE
+  uniform vec4 uDriverFocus;
+#endif
 varying vec3 vStylWorldNormal;
 #ifdef MOSS_ROCK
   varying float vStoneHeight;
@@ -366,6 +369,17 @@ float headlamp(vec3 delta, vec3 side, vec3 normalWS) {
 
 const FRAG_BODY = /* glsl */`
 {
+  #ifdef GARAGE_SIGHTLINE
+    // Only cut away the parts of the garage between the chase camera and car.
+    // Screen-space dithering keeps depth testing, opaque shadows and draw order.
+    vec3 toCar = uDriverFocus.xyz - cameraPosition;
+    vec3 toPart = vStylWorldPos - cameraPosition;
+    float t = dot(toPart, toCar) / max(dot(toCar, toCar), .01);
+    float lateral = length((toPart - t * toCar) * vec3(1., 1.5, 1.));
+    float keep = smoothstep(1.45, 1.98, lateral) * smoothstep(.50, .58, t);
+    float cut = (1.0 - keep) * (1.0 - smoothstep(.89, .99, t)) * uDriverFocus.w;
+    if (cut > fract(52.982 * fract(dot(floor(gl_FragCoord.xy), vec2(.06711, .00584))))) discard;
+  #endif
   vec3 baseColor = diffuseColor.rgb;
 
   // ---- 法线：flatShading 必须用屏幕导数重建，否则会把作者故意的低多边形面磨圆 ----
@@ -567,6 +581,7 @@ export function stylizeMaterial(material, options = {}) {
 
   material.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, uniforms);
+    if (material.defines.GARAGE_SIGHTLINE) shader.uniforms.uDriverFocus = { value: material.userData.driverFocus };
     if (useWind || material.defines.MEADOW_GROUND || material.defines.LEAF_BRUSH) Object.assign(shader.uniforms, windUniforms);
     if (usePaint) Object.assign(shader.uniforms, paintUniforms);
 
@@ -579,6 +594,13 @@ export function stylizeMaterial(material, options = {}) {
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', '#include <common>\n' + FRAG_HEAD + (usePaint ? PAINT_FRAG_HEAD : ''))
       .replace('#include <opaque_fragment>', fragBody);
+    if (material.defines.ROAD_GRAIN) {
+      // Use aggregate only as a value variation. Blender supplies the road palette.
+      shader.fragmentShader = shader.fragmentShader.replace('#include <map_fragment>', `
+        float grain = dot(texture2D(map, vMapUv).rgb, vec3(.3,.59,.11));
+        diffuseColor.rgb *= .56 + 1.49 * grain;
+      `);
+    }
   };
 
   const cacheKey = useWind && usePaint ? 'codepark-stylized-wind-paint-v1'

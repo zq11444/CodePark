@@ -2,6 +2,10 @@ import * as THREE from 'three';
 import { orchardMeshes, buildOrchardHorizon } from './orchard.js';
 import { buildMeadow, meadowValue, shadeMeadowGround } from './meadow.js';
 import { TIMELINE_NODES } from './projects.js';
+import { CAMERA_PRESETS } from './camera.js';
+import { appendStartPad } from './start-pad.js';
+import { mountRoadModel, roadEdgeDistance } from './road-model.js';
+import { mountLanterns } from './lantern.js';
 import {
   GARAGE_X, GARAGE_Z, GARAGE_PAD_HALF_W, GARAGE_PAD_HALF_D, BOARD_BACK, BOARD_HALF_W
 } from './showcase.js';
@@ -14,7 +18,7 @@ import { buildWoodland } from './woodland.js';
 import { buildWildlife } from './wildlife.js';
 import { stylizeMaterial, getWindTime, MOODS, skyWeights, skyClock } from './stylize.js';
 import { getEnvironmentKit, createKitMaterial } from './environment-assets.js';
-import { baseTerrainHeight, createTerrainField, smoothstep } from './terrain.js';
+import { createTerrainField, drivingSurfaceSampler, smoothstep, terrainMeshSampler } from './terrain.js';
 
 /* ============================================================
  * env.js · 沙盘环境与统一公路
@@ -29,10 +33,17 @@ export const HORIZON = 0xf0a978; // 傍晚暖橙地平线，与天空穹顶地�
 
 // 双道路宽度与预留地：主路为真实几何的双车道公路，碎石路接入山脚车库预留地。
 const MAIN_ROAD_HALF_WIDTH = 3.2;
-const MAIN_ROAD_SHOULDER = 0.7;
+// 草甸紧贴沥青。仅保留窄倒角，路床和灯柱仍沿用原来的净空。
+const MAIN_ROAD_SHOULDER = 0.058;
+const MAIN_ROAD_MARGIN = 0.7;
 const GRAVEL_ROAD_HALF_WIDTH = 1.72;
 const GRAVEL_ROAD_SHOULDER = 0.55;
-const ROAD_HALF_WIDTH = GRAVEL_ROAD_HALF_WIDTH;
+const JUNCTION_ROWS = 8;
+const START_JOIN_ROW = 8;
+const START_ROW = 11;
+const EDGE_LINE = Object.freeze({ inset: 0.22, width: 0.12 });
+const PAD_HEIGHT = 0.026;
+const endRound = Object.freeze({ x: TIMELINE_NODES[2].roadX - 7.5, z: TIMELINE_NODES[2].roadZ + 8 });
 export const RESERVED_GARAGE = Object.freeze({ x: -78, z: 26, radius: 5.4, y: 0.55 });
 export const RESERVED_EXHIBIT = Object.freeze({ x: 26, z: 2, radius: 7.0, y: 0 });
 const RIVER_SPEC = Object.freeze({
@@ -87,6 +98,8 @@ let syncObstacleBox = () => {};
 
 // 地形 / 双路 / 河道的运行时数据；buildEnvironment 开始时一次性建立。
 let terrainField = null;
+let groundHeight = null;
+let drivingHeight = null;
 let mainRoadPlan = null;
 let gravelRoadPlan = null;
 let riverPlan = null;
@@ -111,6 +124,9 @@ export function setupEnvContext(ctx) {
 
 // 车辆与摆件共用的最终地表高度（包含平台整平、河道下切和道路切坡）。
 export function getTerrainHeightAt(x, z) {
+  if (drivingHeight && Math.max(Math.abs(x), Math.abs(z)) <= GROUND_SIZE / 2) {
+    return drivingHeight(x, z);
+  }
   return terrainField ? terrainField.heightAt(x, z) : 0;
 }
 
@@ -121,6 +137,12 @@ export function getTerrainNormalAt(x, z) {
 
 export function getRoadInfoAt(x, z) {
   return terrainField ? terrainField.roadInfoAt(x, z) : null;
+}
+
+// 回车区两侧超出了主路的固定半宽。用实铺三角面区分圆弧路面和外侧草地。
+export function isOnTurnaround(x, z) {
+  return !!drivingHeight && (isInStartRoundabout(x, z) || isInEndRoundabout(x, z)) &&
+    drivingHeight(x, z) > groundHeight(x, z);
 }
 
 // ------------------------------------------------------------
@@ -239,8 +261,8 @@ function terrainColorAt(x, z, height) {
 
 function buildTerrain(renderer) {
   const grassTex = makeGrassTexture(renderer);
-  // 1.5m 网格的真实高度场；中央营地低地沿用 y=0 基准，外围逐渐抬成山丘。
-  const SEGMENTS = 120;
+  // 每米一个网格，让路堤、停车区和草坡的衔接有足够的顶点。
+  const SEGMENTS = 180;
   const step = GROUND_SIZE / SEGMENTS;
   const half = GROUND_SIZE / 2;
   const positions = [];
@@ -251,7 +273,7 @@ function buildTerrain(renderer) {
     const z = -half + j * step;
     for (let i = 0; i <= SEGMENTS; i++) {
       const x = -half + i * step;
-      const y = getTerrainHeightAt(x, z);
+      const y = terrainField.heightAt(x, z);
       positions.push(x, y, z);
       uvs.push((x + half) / GROUND_SIZE, (z + half) / GROUND_SIZE);
       const c = terrainColorAt(x, z, y);
@@ -285,6 +307,7 @@ function buildTerrain(renderer) {
   ground.name = 'Terrain_Heightfield';
   ground.receiveShadow = true;
   terrainMesh = ground;
+  groundHeight = terrainMeshSampler(terrainGeo, GROUND_SIZE);
   terrainBaseColors = new Float32Array(colors);
   scene.add(ground);
 
@@ -385,11 +408,9 @@ function buildForestHorizon() {
 
   // 紧贴 LIMIT 外侧的密林带：车在 x/z=±87.5 被自然挡住，视觉上是第一排树。
   // 避让道路终点掉头区、车库预留地、展台预地与河道，避免树长在硬质路面/水面里。
-  const endRoundX = TIMELINE_NODES[2].roadX - 7.5;
-  const endRoundZ = TIMELINE_NODES[2].roadZ + 8;
   const boundaryAllowed = (x, z) => {
     if (Math.hypot(x, z) < 9) return false;
-    if (Math.hypot(x - endRoundX, z - endRoundZ) < 9.5) return false;
+    if (Math.hypot(x - endRound.x, z - endRound.z) < 9.5) return false;
     if (onRoadSurface(x, z, 0.5)) return false;
     if (isInReservedGaragePad(x, z, 0.8) || isInReservedExhibitPad(x, z, 0.8)) return false;
     if (isInRiverReserve(x, z, 0.6)) return false;
@@ -529,7 +550,7 @@ export function bakeStaticVertexAO() {
   const posArray = geometry.attributes.position;
   const colorArray = geometry.attributes.color;
   const base = terrainBaseColors;
-  const GRID = 121; // buildTerrain: SEGMENTS=120 → 121×121 顶点
+  const GRID = Math.sqrt(posArray.count);
   const occluders = [...(riverWater?.bankOccluders ?? [])];
   occluders.push(...woodlandShade);
   let nearTreeCount = 0;
@@ -832,25 +853,25 @@ function prepareRoadNetwork() {
   const b = TIMELINE_NODES[1];
   const c = TIMELINE_NODES[2];
   const startRound = { x: 0, z: 0 };
-  const endRound = { x: c.roadX - 7.5, z: c.roadZ + 8 };
 
-  // 停车框外侧的主路中心线（控制点沿用原路线，保证时间轴停车区/展台关系不变）。
+  // 为整幅路肩和停车框留出净空。最后一弯提前入弯，避免内侧横断面相交。
   const ctrl = [
     startRound,
-    { x: a.roadX + 1, z: 12 },
-    { x: a.roadX + 1.2, z: 24 },
-    { x: a.roadX + 0.6, z: 34 },
-    { x: a.roadX, z: a.roadZ },
-    { x: 0, z: 42 },
-    { x: -12, z: 45 },
-    { x: -26, z: 47 },
-    { x: -37, z: 49 },
-    { x: b.roadX, z: b.roadZ },
-    { x: -50, z: 60 },
-    { x: -60, z: 65 },
-    { x: -68, z: 69 },
-    { x: c.roadX, z: c.roadZ },
-    { x: -71, z: 82 },
+    { x: 0, z: 7 },
+    { x: 1.8, z: 16 },
+    { x: a.roadX, z: 26 },
+    { x: a.roadX - 0.4, z: 33 },
+    { x: a.roadX - 2.1, z: a.roadZ },
+    { x: -3, z: 42 },
+    { x: -14, z: 44 },
+    { x: -27, z: 44 },
+    { x: -36, z: 47 },
+    { x: b.roadX, z: b.roadZ - 1 },
+    { x: -51, z: 60 },
+    { x: -62, z: 64 },
+    { x: -67.3, z: 69 },
+    { x: c.roadX - 2.5, z: c.roadZ },
+    { x: -71, z: 81 },
     endRound
   ].map((p) => new THREE.Vector3(p.x, 0, p.z));
 
@@ -860,49 +881,43 @@ function prepareRoadNetwork() {
   roadSamples.length = 0;
   for (const p of samples) roadSamples.push([p.x, p.z]);
 
-  // 主路纵向高程：起点、三个停车节点和终点回落到 y=0；
-  // 段间用 sin² 拱起 0.9 / 1.2 / 0.7m，最大纵坡约 7.3%，保证车辆可平顺爬坡。
-  const rawAnchors = [
-    0,
-    nearestPathIndex(samples, a.roadX, a.roadZ),
-    nearestPathIndex(samples, b.roadX, b.roadZ),
-    nearestPathIndex(samples, c.roadX, c.roadZ),
-    samples.length - 1
-  ];
-  const anchors = [];
-  for (const value of rawAnchors) {
-    if (!anchors.length || value > anchors[anchors.length - 1]) anchors.push(value);
-  }
-  const peaks = [0.9, 1.2, 0.7, 0.0];
+  // 起跑区、停车入口和岔口均保留平段；缩短坡段时同步限制峰高，纵坡不超过 8%。
+  const first = nearestPathIndex(samples, a.roadX, a.roadZ);
+  const second = nearestPathIndex(samples, b.roadX, b.roadZ);
+  const third = nearestPathIndex(samples, c.roadX, c.roadZ);
+  const junctionIndex = nearestPathIndex(samples, -36, 47);
+  const spacing = curve.getLength() / (samples.length - 1);
   const elevation = new Array(samples.length).fill(0);
-  for (let segment = 0; segment < anchors.length - 1; segment++) {
-    const start = anchors[segment];
-    const end = anchors[segment + 1];
-    const span = Math.max(1, end - start);
-    const peak = peaks[segment] ?? 0;
-    for (let i = start; i <= end; i++) {
-      const u = (i - start) / span;
-      elevation[i] = peak * Math.sin(Math.PI * u) ** 2;
+  function rise(start, end, peak) {
+    const span = end - start;
+    const height = Math.min(peak, 0.08 * span * spacing / Math.PI);
+    for (let i = start + 1; i < end; i++) {
+      elevation[i] = height * Math.sin(Math.PI * (i - start) / span) ** 2;
     }
   }
+  rise(9, first - 4, 0.68);
+  rise(first + 3, junctionIndex - 10, 0.76);
+  rise(second + 2, third - 6, 0.76);
   mainRoadPlan = {
     name: 'main-road', kind: 'main',
-    halfWidth: MAIN_ROAD_HALF_WIDTH, shoulder: MAIN_ROAD_SHOULDER, blend: 3.4,
+    halfWidth: MAIN_ROAD_HALF_WIDTH, shoulder: MAIN_ROAD_SHOULDER,
+    verge: 0.75 + MAIN_ROAD_MARGIN - MAIN_ROAD_SHOULDER, blend: 6,
+    junctionIndex,
     samples: samples.map((p, i) => ({
       x: p.x, z: p.z, y: elevation[i],
       halfWidth: MAIN_ROAD_HALF_WIDTH, shoulder: MAIN_ROAD_SHOULDER, kind: 'main'
     }))
   };
 
-  // 碎石路：从主路节点二分出，穿过西侧草坡，抵达西/北山脚的车库预留地。
-  const junctionIndex = nearestPathIndex(samples, -36, 49);
-  const junction = samples[junctionIndex];
-  const junctionY = elevation[junctionIndex];
+  // 支路从外侧路肩起步，先沿法线离开主路，再向山脚车库转弯。
+  const { sample: junction, nx, nz } = markingFrame(mainRoadPlan.samples, junctionIndex);
+  const alongNormal = d => ({ x: junction.x + nx * d, z: junction.z + nz * d });
   const gCtrl = [
-    { x: junction.x, z: junction.z },
-    { x: -48, z: 43 },
-    { x: -60, z: 36 },
-    { x: -70, z: 30 },
+    alongNormal(MAIN_ROAD_HALF_WIDTH + MAIN_ROAD_SHOULDER),
+    alongNormal(10),
+    { x: -52, z: 34 },
+    { x: -63, z: 33 },
+    { x: -71, z: 28 },
     { x: RESERVED_GARAGE.x, z: RESERVED_GARAGE.z }
   ].map((p) => new THREE.Vector3(p.x, 0, p.z));
   const gCurve = new THREE.CatmullRomCurve3(gCtrl, false, 'chordal');
@@ -911,16 +926,21 @@ function prepareRoadNetwork() {
   gravelRoadSamples.length = 0;
   for (const p of gPoints) gravelRoadSamples.push([p.x, p.z]);
   const gElevation = gPoints.map((p, i) => {
-    const u = i / Math.max(1, gPoints.length - 1);
-    return junctionY + (RESERVED_GARAGE.y - junctionY) * u + 0.28 * Math.sin(Math.PI * u) ** 2;
+    const u = smoothstep(5, gPoints.length - 12, i);
+    return junction.y + (RESERVED_GARAGE.y - junction.y) * u + 0.52 * Math.sin(Math.PI * u) ** 2;
   });
   gravelRoadPlan = {
     name: 'gravel-road', kind: 'gravel',
-    halfWidth: GRAVEL_ROAD_HALF_WIDTH, shoulder: GRAVEL_ROAD_SHOULDER, blend: 2.8,
-    samples: gPoints.map((p, i) => ({
-      x: p.x, z: p.z, y: gElevation[i],
-      halfWidth: GRAVEL_ROAD_HALF_WIDTH, shoulder: GRAVEL_ROAD_SHOULDER, kind: 'gravel'
-    }))
+    halfWidth: GRAVEL_ROAD_HALF_WIDTH, shoulder: GRAVEL_ROAD_SHOULDER, verge: 0.65, blend: 4.8,
+    samples: gPoints.map((p, i) => {
+      // 路口外弯张开，路面判定和植被净空也要跟着加宽。
+      const flare = 1 - smoothstep(0, JUNCTION_ROWS, i);
+      return {
+        x: p.x, z: p.z, y: gElevation[i], kind: 'gravel',
+        halfWidth: GRAVEL_ROAD_HALF_WIDTH + 0.55 * flare,
+        shoulder: GRAVEL_ROAD_SHOULDER + 0.60 * flare
+      };
+    })
   };
 }
 
@@ -991,7 +1011,7 @@ function prepareRiver() {
 function prepareTerrainField() {
   const pads = [
     { x: 0, z: 0, radius: 8.0, y: 0, blend: 4.0 },
-    { x: TIMELINE_NODES[2].roadX - 7.5, z: TIMELINE_NODES[2].roadZ + 8, radius: 8.0, y: 0, blend: 4.0 },
+    { ...endRound, radius: 8.0, y: 0, blend: 4.0 },
     { x: GARAGE_X, z: GARAGE_Z, halfW: 9.0, halfD: 8.2, y: 0, blend: 3.5 },
     { x: 18, z: -8, halfW: 16.0, halfD: 5.0, y: 0, blend: 3.0 },
     { x: RESERVED_GARAGE.x, z: RESERVED_GARAGE.z, radius: 5.8, y: RESERVED_GARAGE.y, blend: 3.5 },
@@ -1008,16 +1028,36 @@ function prepareTerrainField() {
   });
 }
 
+// Keep the Blender bake and the live terrain on the same metre grid and route.
+export function roadModelInput() {
+  prepareRoadNetwork();
+  prepareRiver();
+  prepareTerrainField();
+  const size = GROUND_SIZE;
+  const heights = [];
+  for (let z = -size / 2; z <= size / 2; z++) {
+    for (let x = -size / 2; x <= size / 2; x++) heights.push(terrainField.heightAt(x, z));
+  }
+  return {
+    main: mainRoadPlan, gravel: gravelRoadPlan, startRow: START_ROW,
+    joinRow: START_JOIN_ROW, size, heights
+  };
+}
+
 // 单条道路的横断面：路肩/路缘/车辙/路拱，每列的 y 偏移和顶点色随列写入。
-function mainRoadSections() {
+function mainRoadSections(sample, index) {
+  const mouth = 1 - smoothstep(3, 5, Math.abs(index - mainRoadPlan.junctionIndex));
+  const lip = [0.035, 0.04, 0.044];
   return [
-    { k: 'shoulder', off: -1, y: -0.030, color: [0.11, 0.086, 0.05] },
-    { k: 'edge', off: -1, y: 0.000, color: [0.038, 0.041, 0.045] },
-    { k: 'lane', off: -0.45, y: 0.014, color: [0.066, 0.071, 0.076] },
-    { k: 'lane', off: 0, y: 0.026, color: [0.052, 0.057, 0.062] },
-    { k: 'lane', off: 0.45, y: 0.014, color: [0.070, 0.075, 0.080] },
-    { k: 'edge', off: 1, y: 0.000, color: [0.036, 0.039, 0.043] },
-    { k: 'shoulder', off: 1, y: -0.030, color: [0.10, 0.078, 0.046] }
+    { k: 'shoulder', off: -1, y: -0.027, color: lip },
+    { k: 'bevel', off: -1, y: -0.010, color: lip },
+    { k: 'edge', off: -1, y: 0.000, color: [0.048, 0.054, 0.061] },
+    { k: 'lane', off: -0.45, y: 0.014, color: [0.083, 0.094, 0.105] },
+    { k: 'lane', off: 0, y: 0.026, color: [0.067, 0.076, 0.087] },
+    { k: 'lane', off: 0.45, y: 0.014, color: [0.083, 0.094, 0.105] },
+    { k: 'edge', off: 1, y: 0.000, color: [0.048, 0.054, 0.061] },
+    { k: 'bevel', off: 1, y: -0.010, color: lip },
+    { k: 'shoulder', off: 1, y: -0.027 + mouth * 0.016, color: lip }
   ];
 }
 
@@ -1042,30 +1082,42 @@ function buildRoadRibbon(samples, sectionsFn, material, name, options = {}) {
   const rows = sections.length;
   const columns = sections[0].sections.length;
   const grain = options.grain || 0;
-  for (let i = 0; i < rows; i++) {
-    const sample = sections[i].sample;
-    const prev = samples[Math.max(0, i - 1)];
-    const next = samples[Math.min(samples.length - 1, i + 1)];
-    let tx = next.x - prev.x;
-    let tz = next.z - prev.z;
-    const len = Math.hypot(tx, tz) || 1;
-    tx /= len; tz /= len;
-    const nx = -tz;
-    const nz = tx;
+  const join = options.join;
+  const first = options.startPad ? START_JOIN_ROW : 0;
+  const entrance = [];
+  for (let i = first; i < rows; i++) {
+    const { sample, nx, nz } = markingFrame(samples, i);
     const core = sample.halfWidth;
     const shoulder = sample.shoulder;
-    for (let c = 0; c < sections[i].sections.length; c++) {
+    // 仅在终点掉头区和山脚车库内压低路带。起点从接缝处向后连续铺设。
+    const padDistance = rows - 1 - i;
+    const ramp = join ? smoothstep(5, 9, padDistance) : smoothstep(4, 8, padDistance);
+    for (let c = 0; c < columns; c++) {
       const section = sections[i].sections[c];
-      const lateral = section.k === 'shoulder'
-        ? Math.sign(section.off) * (core + shoulder)
-        : section.off * core;
-      positions.push(sample.x + nx * lateral, sample.y + section.y + 0.055, sample.z + nz * lateral);
-      const shade = 0.94 + 0.06 * Math.sin(i * 0.63 + lateral * 0.39);
-      const grainShade = grain ? 1 + Math.sin(i * 12.9898 + c * 78.233) * 0.5 * grain : 1;
+      const rough = Math.sin(i * 1.71 + c * 3.17);
+      let lateral = section.off * core;
+      if (section.k === 'shoulder') lateral += section.off * shoulder;
+      if (section.k === 'bevel') lateral += section.off * shoulder * 0.58;
+      let x = sample.x + nx * lateral, z = sample.z + nz * lateral;
+      let y = sample.y + 0.014 + (0.041 + section.y) * ramp;
+      if (join && i < JUNCTION_ROWS) {
+        // 支路首排与主路外缘逐顶点共边，向前 8 排逐渐收回常规路宽和车辙。
+        if (i === 0) {
+          const p = join[c];
+          entrance.push({ x: p.x - x, y: p.y - y, z: p.z - z });
+        }
+        const k = 1 - smoothstep(0, JUNCTION_ROWS, i);
+        x += entrance[c].x * k;
+        y += entrance[c].y * k;
+        z += entrance[c].z * k;
+      }
+      positions.push(x, y, z);
+      const shade = 0.96 + 0.04 * Math.sin(i * 0.36 + lateral * 0.39);
+      const grainShade = 1 + rough * 0.5 * grain;
       colors.push(section.color[0] * shade * grainShade, section.color[1] * shade * grainShade, section.color[2] * shade * grainShade);
     }
   }
-  for (let i = 0; i < rows - 1; i++) {
+  for (let i = 0; i < rows - first - 1; i++) {
     for (let c = 0; c < columns - 1; c++) {
       const a = i * columns + c;
       const b = a + 1;
@@ -1074,6 +1126,7 @@ function buildRoadRibbon(samples, sectionsFn, material, name, options = {}) {
       indices.push(a, b, d, b, e, d);
     }
   }
+  if (options.startPad) appendStartPad({ positions, colors, indices }, options.startPad);
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
@@ -1081,6 +1134,7 @@ function buildRoadRibbon(samples, sectionsFn, material, name, options = {}) {
   geo.computeVertexNormals();
   const mesh = new THREE.Mesh(geo, material);
   mesh.name = name;
+  mesh.userData.columns = columns;
   mesh.receiveShadow = true;
   mesh.renderOrder = 2;
   scene.add(mesh);
@@ -1125,23 +1179,45 @@ function appendMarkingStrip(positions, colors, samples, i0, i1, lateralCenter, w
   }
 }
 
-function buildMainRoadMarkings(samples) {
+// 环岛边线沿圆周收口，朝道路留出喇叭口。与车道线共用同一批几何。
+function appendPadMarking(positions, colors, center, exit, color) {
+  const direction = Math.atan2(exit.x - center.x, exit.z - center.z);
+  const point = (i, r) => {
+    const a = direction + 0.8 + (Math.PI * 2 - 1.6) * i / 48;
+    return [center.x + r * Math.sin(a), PAD_HEIGHT + 0.008, center.z + r * Math.cos(a)];
+  };
+  for (let i = 0; i < 48; i++) {
+    const a = point(i, ROUNDABOUT_RADIUS - 0.48), b = point(i, ROUNDABOUT_RADIUS - 0.37);
+    const c = point(i + 1, ROUNDABOUT_RADIUS - 0.48), d = point(i + 1, ROUNDABOUT_RADIUS - 0.37);
+    positions.push(...a, ...b, ...c, ...b, ...d, ...c);
+    for (let j = 0; j < 6; j++) colors.push(color.r, color.g, color.b);
+  }
+}
+
+function buildMainRoadMarkings(samples, positions) {
   if (!samples || samples.length < 20) return null;
-  const positions = [];
   const colors = [];
   const edgeColor = new THREE.Color(0xe7e1d3);
   const centerColor = new THREE.Color(0xe9d5a0);
-  const start = 8;
-  const end = samples.length - 8;
+  const start = START_JOIN_ROW;
+  const end = samples.length - 1 - 8;
+  // 起点白线已经沿实际路肩生成，继续向前铺设主路标线。
+  for (let i = 0; i < positions.length; i += 3) colors.push(edgeColor.r, edgeColor.g, edgeColor.b);
+  appendPadMarking(positions, colors, samples[samples.length - 1], samples[end], edgeColor);
   // 路缘/边线：两侧连续实线，内缩 0.22m，宽 0.12m。
   for (const side of [-1, 1]) {
-    const frame = markingFrame(samples, Math.floor((start + end) / 2));
-    const lateral = side * (frame.sample.halfWidth - 0.22);
-    appendMarkingStrip(positions, colors, samples, start, end, lateral, 0.12, edgeColor);
+    const lateral = side * (samples[start].halfWidth - EDGE_LINE.inset);
+    if (side > 0) {
+      const junction = mainRoadPlan.junctionIndex;
+      appendMarkingStrip(positions, colors, samples, start, junction - 4, lateral, EDGE_LINE.width, edgeColor);
+      appendMarkingStrip(positions, colors, samples, junction + 4, end, lateral, EDGE_LINE.width, edgeColor);
+    } else {
+      appendMarkingStrip(positions, colors, samples, start, end, lateral, EDGE_LINE.width, edgeColor);
+    }
   }
-  // 车道分隔线：暖白虚线，约 2.6m 线段 + 4.3m 间隔（8 个采样步长，周期约 6.9m）。
-  for (let dashStart = 12; dashStart < end; dashStart += 8) {
-    const dashEnd = Math.min(dashStart + 3, end);
+  // 短虚线让低视角下也能看出弯道的走向。
+  for (let dashStart = START_ROW + 4; dashStart < end; dashStart += 5) {
+    const dashEnd = Math.min(dashStart + 2, end);
     if (dashEnd - dashStart >= 1) {
       appendMarkingStrip(positions, colors, samples, dashStart, dashEnd, 0, 0.12, centerColor);
     }
@@ -1178,19 +1254,15 @@ function buildGravelPebbles(samples) {
   const rng = seededRandom(0x51a7e1);
   const palette = [0x8b7a60, 0x9f8d6d, 0x766a55, 0xad9a79, 0x665f51];
   for (let i = 0; i < COUNT; i++) {
-    const sampleIndex = 3 + Math.floor(rng() * (samples.length - 6));
-    const frame = markingFrame(samples, sampleIndex);
-    const sample = frame.sample;
+    const index = 8 + Math.floor(rng() * (samples.length - 17));
+    const { sample, nx, nz } = markingFrame(samples, index);
     const lateral = (rng() * 2 - 1) * (sample.halfWidth - 0.1);
-    const t = Math.abs(lateral) / sample.halfWidth;
-    const yOff = 0.018 - t * 0.034;
-    dummy.position.set(
-      sample.x + frame.nx * lateral,
-      sample.y + 0.055 + yOff + 0.012,
-      sample.z + frame.nz * lateral
-    );
+    const along = rng() - 0.5;
+    const x = sample.x + nx * lateral + nz * along;
+    const z = sample.z + nz * lateral - nx * along;
+    dummy.position.set(x, getTerrainHeightAt(x, z) + 0.006, z);
     dummy.rotation.set(rng() * 0.8, rng() * Math.PI * 2, rng() * 0.8);
-    const scale = 0.45 + rng() * 1.0;
+    const scale = 0.45 + rng();
     dummy.scale.set(scale, scale * 0.55, scale);
     dummy.updateMatrix();
     mesh.setMatrixAt(i, dummy.matrix);
@@ -1202,10 +1274,9 @@ function buildGravelPebbles(samples) {
   return mesh;
 }
 
-function addRoadPad(x, z, radius, material, name, y = 0.026) {
-  const disc = new THREE.Mesh(new THREE.CircleGeometry(radius, 64), material);
-  disc.rotation.x = -Math.PI / 2;
-  disc.position.set(x, y, z);
+function addRoadPad(x, z, radius, material, name, y = PAD_HEIGHT) {
+  const geometry = new THREE.CircleGeometry(radius, 64).rotateX(-Math.PI / 2).translate(x, y, z);
+  const disc = new THREE.Mesh(geometry, material);
   disc.receiveShadow = true;
   disc.renderOrder = 2;
   disc.name = name;
@@ -1213,28 +1284,46 @@ function addRoadPad(x, z, radius, material, name, y = 0.026) {
   return disc;
 }
 
-export function buildTimelineRoad(renderer) {
-  if (!mainRoadPlan || !gravelRoadPlan) return null;
+function buildFallbackRoad(startRound) {
   const mainMat = new THREE.MeshStandardMaterial({
     color: 0xffffff, vertexColors: true, roughness: 0.97, metalness: 0.02
   });
   const gravelMat = new THREE.MeshStandardMaterial({
     color: 0xffffff, vertexColors: true, roughness: 1.0, metalness: 0
   });
-  buildRoadRibbon(mainRoadPlan.samples, () => mainRoadSections(), mainMat, 'MainRoad_Ribbon', { grain: 0.035 });
-  buildRoadRibbon(gravelRoadPlan.samples, (sample, index) => gravelRoadSections(sample, index), gravelMat, 'GravelRoad_Ribbon', { grain: 0.28 });
-  buildMainRoadMarkings(mainRoadPlan.samples);
-  buildGravelPebbles(gravelRoadPlan.samples);
+  const startPad = {
+    center: startRound, exit: markingFrame(mainRoadPlan.samples, START_JOIN_ROW),
+    radius: ROUNDABOUT_RADIUS - 0.42, height: PAD_HEIGHT,
+    edgeLine: EDGE_LINE, crown: markingCrown, lines: []
+  };
+  const main = buildRoadRibbon(mainRoadPlan.samples, mainRoadSections, mainMat, 'MainRoad_Ribbon', { grain: 0.07, startPad });
+  const columns = main.userData.columns;
+  const join = gravelRoadSections().map((_, i, row) => {
+    const edge = mainRoadPlan.junctionIndex - START_JOIN_ROW + (row.length - 1) / 2 - i;
+    return new THREE.Vector3().fromBufferAttribute(main.geometry.attributes.position, (edge + 1) * columns - 1);
+  });
+  const gravel = buildRoadRibbon(gravelRoadPlan.samples, gravelRoadSections, gravelMat, 'GravelRoad_Ribbon', { grain: 0.28, join });
+  buildMainRoadMarkings(mainRoadPlan.samples, startPad.lines);
 
-  const startRound = { x: 0, z: 0 };
-  const endRound = { x: TIMELINE_NODES[2].roadX - 7.5, z: TIMELINE_NODES[2].roadZ + 8 };
-  const padMat = new THREE.MeshStandardMaterial({ color: 0x41474b, roughness: 0.98, metalness: 0.01 });
-  addRoadPad(startRound.x, startRound.z, ROUNDABOUT_RADIUS, padMat, 'MainRoad_StartPad');
-  addRoadPad(endRound.x, endRound.z, ROUNDABOUT_RADIUS, padMat, 'MainRoad_EndPad');
+  const padMat = new THREE.MeshStandardMaterial({ color: 0x494f55, roughness: 0.98, metalness: 0.01 });
   const garagePad = new THREE.MeshStandardMaterial({ color: 0x816b4d, roughness: 1.0, metalness: 0 });
-  addRoadPad(RESERVED_GARAGE.x, RESERVED_GARAGE.z, 5.0, garagePad, 'ReservedGaragePad', RESERVED_GARAGE.y + 0.027);
+  return [
+    main, gravel,
+    addRoadPad(endRound.x, endRound.z, ROUNDABOUT_RADIUS, padMat, 'MainRoad_EndPad'),
+    addRoadPad(RESERVED_GARAGE.x, RESERVED_GARAGE.z, 5.0, garagePad, 'ReservedGaragePad', RESERVED_GARAGE.y + 0.027)
+  ];
+}
+
+export function buildTimelineRoad(model, registerStaticBox) {
+  if (!mainRoadPlan || !gravelRoadPlan) return null;
+  const { x, z } = mainRoadPlan.samples[0];
+  const startRound = { x, z };
+  const baked = mountRoadModel(scene, model, mainRoadPlan, gravelRoadPlan, registerStaticBox);
+  const surfaces = baked || buildFallbackRoad(startRound);
   const exhibitPad = new THREE.MeshStandardMaterial({ color: 0x746451, roughness: 1.0, metalness: 0 });
-  addRoadPad(RESERVED_EXHIBIT.x, RESERVED_EXHIBIT.z, 6.4, exhibitPad, 'ReservedExhibitPad', 0.026);
+  surfaces.push(addRoadPad(RESERVED_EXHIBIT.x, RESERVED_EXHIBIT.z, 6.4, exhibitPad, 'ReservedExhibitPad'));
+  drivingHeight = drivingSurfaceSampler(groundHeight, surfaces.map(mesh => mesh.geometry));
+  buildGravelPebbles(gravelRoadPlan.samples);
   return { startRound, endRound };
 }
 
@@ -1453,46 +1542,52 @@ export function getRiverDebugInfo() {
   };
 }
 
-// 起跑线：START 地面丝印 + 黑白格，压在起点环岛最上层
+// 字样和两排方格合成一张贴花，避开开场车顶，沿路拱贴地。
 function buildStartMarking(renderer) {
   const cv = document.createElement('canvas');
-  cv.width = 512;
-  cv.height = 160;
+  cv.width = 560;
+  cv.height = 300;
   const ctx = cv.getContext('2d');
+  for (let row = 0; row < 2; row++) {
+    for (let col = 0; col < 14; col++) {
+      ctx.fillStyle = (row + col) % 2 ? '#fffcf0' : '#293335';
+      ctx.fillRect(col * 40, row * 40, 40, 40);
+    }
+  }
   ctx.fillStyle = 'rgba(255,255,255,0.92)';
-  ctx.font = 'bold 96px "Segoe UI", Arial, sans-serif';
+  ctx.font = 'bold 116px "Segoe UI", Arial, sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText('START', 256, 82);
+  ctx.fillText('START', 280, 181);
   const tex = new THREE.CanvasTexture(cv);
   tex.colorSpace = THREE.SRGBColorSpace;
   if (renderer && renderer.capabilities) tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
 
+  const geometry = new THREE.PlaneGeometry(5.6, 3, 28, 15);
+  const { sample, nx, nz } = markingFrame(mainRoadPlan.samples, START_ROW);
+  const pos = geometry.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const x = sample.x + nx * pos.getX(i) + nz * pos.getY(i);
+    const z = sample.z + nz * pos.getX(i) - nx * pos.getY(i);
+    pos.setZ(i, getTerrainHeightAt(x, z) + 0.009);
+  }
   const mark = new THREE.Mesh(
-    new THREE.PlaneGeometry(5.2, 1.6),
+    geometry,
     new THREE.MeshBasicMaterial({
       map: tex, transparent: true, depthWrite: false,
       polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4
     })
   );
+  mark.rotation.order = 'YXZ';
+  mark.rotation.y = Math.atan2(nz, -nx);
   mark.rotation.x = -Math.PI / 2;
   // 开局相机在 -Z 朝 +Z 看：地面平面仅绕 X 翻转会让丝印上下倒置且左右镜像，
   // 再在平面内转 180°，玩家正对起点时看到正立的 START。
   mark.rotation.z = Math.PI;
-  mark.position.set(0, 0.07, 1.8);
+  mark.name = 'MainRoad_StartMarking';
+  mark.position.set(sample.x, 0, sample.z);
   mark.renderOrder = 20;
   scene.add(mark);
-
-  const cellGeo = new THREE.PlaneGeometry(0.5, 0.5);
-  const light = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.9, depthWrite: false });
-  const dark = new THREE.MeshBasicMaterial({ color: 0x37474f, transparent: true, opacity: 0.85, depthWrite: false });
-  for (let i = 0; i < 12; i++) {
-    const cell = new THREE.Mesh(cellGeo, i % 2 === 0 ? light : dark);
-    cell.rotation.x = -Math.PI / 2;
-    cell.position.set(-2.75 + i * 0.5, 0.071, 3.1);
-    cell.renderOrder = 20;
-    scene.add(cell);
-  }
 }
 
 export function nearRoad(x, z, minDist) {
@@ -1539,6 +1634,10 @@ export function isInStartRoundabout(x, z, margin = 0) {
   return Math.hypot(x, z) < ROUNDABOUT_RADIUS + 1 + margin;
 }
 
+export function isInEndRoundabout(x, z, margin = 0) {
+  return Math.hypot(x - endRound.x, z - endRound.z) < ROUNDABOUT_RADIUS + 1 + margin;
+}
+
 // 展板本体在停车框外侧 BOARD_BACK 处，仍需单独排除。
 export function isInShowcaseBoard(x, z, margin = 0) {
   for (const node of TIMELINE_NODES) {
@@ -1578,6 +1677,7 @@ export function isInReservedExhibitPad(x, z, margin = 0) {
 // 草海 / 岩石 / 积木 / 碎石共用的净空总闸：公路 + 起点圆盘 + 展板 + 停车区 + 车库平台 + 水岸 + 河道 + 预留地。
 export function isInExcludedArea(x, z, margin = 0) {
   return isInStartRoundabout(x, z, margin) ||
+    isInEndRoundabout(x, z, margin) ||
     isInParkingZone(x, z, margin) ||
     isInShowcaseBoard(x, z, margin) ||
     isInGaragePad(x, z, margin) ||
@@ -1611,15 +1711,23 @@ export function findClearSpot(x, z, radius = 0, clearance = ROAD_CLEARANCE) {
 }
 
 // ------------------------------------------------------------
-// 沿路 Bruno 风 Low-Poly 暖灯笼街灯：深炭灰方柱 + 斜挑灯臂 + 暖橙发光灯箱。
+// 沿路共用 Blender 乡间提灯，模型缺失时回退到程序化灯箱。
 // 柱脚注册到独立 lampPosts 静态圆碰撞，绝不污染 trees[] 的既有长度与测试。
 // 不再生成任何贴地光斑：夜晚照明由 stylize.js 按灯头世界坐标在片元里实时计算。
 // ------------------------------------------------------------
-function buildStreetlights() {
+function buildStreetlights(lantern) {
+  lampGlow = null;
   if (!roadCurve) return;
   const spots = [];
   const candidates = 18;
-  const lateral = MAIN_ROAD_HALF_WIDTH + MAIN_ROAD_SHOULDER + 1.15;
+  const lateral = MAIN_ROAD_HALF_WIDTH + MAIN_ROAD_MARGIN + 1.15;
+  const entrance = gravelRoadPlan.samples[0];
+  const [eyeX, , eyeZ] = CAMERA_PRESETS.driving.offset;
+  // 保留开场相机到各展板的视线，灯臂也要留出余量。
+  const blocksView = (x, z) => TIMELINE_NODES.some(node => {
+    const t = (z - eyeZ) / (node.z + BOARD_BACK - eyeZ);
+    return t > 0 && t < 1 && Math.abs(x - (eyeX + t * (node.x - eyeX))) < BOARD_HALF_W * t + 1.45;
+  });
   for (let i = 0; i < candidates && spots.length < 10; i++) {
     const t = 0.10 + (i / (candidates - 1)) * 0.80;
     const p = roadCurve.getPointAt(t);
@@ -1631,6 +1739,8 @@ function buildStreetlights() {
     const z = p.z + nz * lateral * side;
     // 避开车道、停车区、车库、展板、START/终点圆盘与起点石雕
     if (onRoadSurface(x, z, 0.45)) continue;
+    if (Math.hypot(x - entrance.x, z - entrance.z) < 5.5) continue;
+    if (blocksView(x, z)) continue;
     if (isInExcludedArea(x, z, 1.4)) continue;
     if (Math.hypot(x - 18, z + 8) < 8) continue;
     if (spots.some((s) => Math.hypot(s.x - x, s.z - z) < 9)) continue;
@@ -1638,6 +1748,8 @@ function buildStreetlights() {
     lampPosts.push({ x, z, radius: 0.24, kind: 'streetlight' });
   }
   if (!spots.length) return;
+  lampGlow = mountLanterns(scene, lantern, spots, streetlightHeads);
+  if (lampGlow) return;
 
   const dummy = new THREE.Object3D();
   const poleMat = stylizeMaterial(new THREE.MeshStandardMaterial({ color: 0x353b42, roughness: 0.85 }));
@@ -1837,7 +1949,18 @@ function buildFallbackGrass() {
 
 function buildGroundDetails() {
   const allowed = (x, z) => !onRoadSurface(x, z, 1.0) && !isInExcludedArea(x, z, 1.0);
-  if (!buildMeadow(scene, terrainMesh.geometry, GROUND_SIZE, allowed)) buildFallbackGrass();
+  const road = scene.getObjectByName('CodePark_Road');
+  const verge = road && {
+    distance: roadEdgeDistance(road),
+    // The mesh outline already includes the turning pads. Keep all other reserves.
+    allowed: (x, z) => !isInGaragePad(x,z) && !isInParkingZone(x,z) && !isInShowcaseBoard(x,z) &&
+      !isInRiverReserve(x,z) && !isInReservedGaragePad(x,z) && !isInReservedExhibitPad(x,z)
+  };
+  if (!buildMeadow(scene, terrainMesh.geometry, GROUND_SIZE, allowed, verge)) {
+    buildFallbackGrass();
+  } else if (road) {
+    road.getObjectByName('Road_Wildflowers').removeFromParent();
+  }
 
   const dummy = new THREE.Object3D();
   const pebbles = new THREE.InstancedMesh(
@@ -2293,8 +2416,9 @@ export function addObstacleBlock(cx, cz, dx, dz, w, h, d, color, baseY = 0) {
     new THREE.BoxGeometry(w, h, d),
     new THREE.MeshStandardMaterial({ color, roughness: 0.55, metalness: 0.05, flatShading: true })
   );
-  const x = cx + dx;
-  const z = cz + dz;
+  const x = bx, z = bz;
+  const groundOffset = baseY;
+  baseY += getTerrainHeightAt(x, z);
   mesh.position.set(x, baseY + h / 2, z);
   mesh.visible = false;   // 渲染改由 blockPool 承担；mesh 保留给碰撞/物理
   scene.add(mesh);
@@ -2315,7 +2439,7 @@ export function addObstacleBlock(cx, cz, dx, dz, w, h, d, color, baseY = 0) {
     mesh, w, h, d, x, z, homeX: x, homeZ: z, minY: baseY, maxY: baseY + h,
     vx: 0, vz: 0, mass: Math.max(1, w * h * d * 3),
     tiltX: 0, tiltZ: 0, tiltVelX: 0, tiltVelZ: 0, box: new THREE.Box3(),
-    _instSlot: slot
+    _instSlot: slot, groundOffset
   };
   syncObstacleBox(o);
   obstacles.push(o);
@@ -2325,7 +2449,7 @@ function buildProps() {
   const treeSpots = [
     [-38, -36, 1.3, 0x5fae72], [-30, -42, 0.9, 0x74c47f], [-42, -20, 1.1, 0x4f9e68],
     [36, -38, 1.2, 0x68b878], [42, -26, 0.85, 0x7cc784], [38, 34, 1.25, 0x5aa86f],
-    [-36, 37, 1.0, 0x6fbe7b], [-16, 43, 0.8, 0x82c98d],
+    [-36, 37, 1.0, 0x6fbe7b], [-12, 31, 0.8, 0x82c98d],
     [-72, -58, 1.5, 0x5fae72], [-62, -66, 1.2, 0x74c47f], [-50, -70, 1.35, 0x4f9e68],
     [-78, -20, 1.1, 0x68b878], [-70, 12, 1.25, 0x7cc784], [-76, 40, 1.4, 0x5aa86f],
     [-44, 72, 1.15, 0x6fbe7b], [-30, 78, 1.3, 0x82c98d], [10, 72, 1.2, 0x5fae72],
@@ -2452,17 +2576,17 @@ export function buildEnvironment(ctx) {
   prepareRiver();
   prepareTerrainField();
   buildTerrain(ctx.renderer);
-  buildTimelineRoad(ctx.renderer);
+  buildTimelineRoad(ctx.roadModel, ctx.registerStaticBox);
   buildRiverBed();
   buildRiver(ctx.renderer);
-  buildStartMarking(ctx.renderer);
+  if (!scene.getObjectByName('MainRoad_StartMarking')) buildStartMarking(ctx.renderer);
   buildGroundDetails();
   buildWindLines();
   buildProps();
   buildDeadwood();
   woodlandShade = buildWoodland(scene, trees, horizonForestEntries, forest.heightAt,
     canPlaceProp, seededRandom(0xb10b5), matchMedia('(pointer: coarse)').matches);
-  buildStreetlights();
+  buildStreetlights(ctx.lantern);
   batchTreesForRender();
   bakeStaticVertexAO();
   return buildWildlife(scene, {
