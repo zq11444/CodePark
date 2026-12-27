@@ -421,7 +421,7 @@ body:has(#projects:popover-open) .route svg:last-child { transform: rotate(180de
   flex-wrap: wrap;
 }
 .node-card__actions { margin-top: 16px; }
-.node-card__actions[hidden], .modal__status-actions[hidden], .modal__status[hidden] { display: none; }
+.node-card__actions[hidden], .node-card__actions button[hidden], .modal__status-actions[hidden], .modal__status[hidden] { display: none; }
 
 .btn, .vehicle-card__close, .loading__retry, #btnResume {
   min-height: 38px;

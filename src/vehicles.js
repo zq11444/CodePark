@@ -107,12 +107,26 @@ export function collisionFromSpec(spec) {
  * 装配：THREE 由调用方注入；仅预加载时动态导入 GLTFLoader。
  * ------------------------------------------------------------ */
 let redSUVTemplate = null;
+let fleetTemplate = null;
 
 export async function preloadVehicles() {
-  if (redSUVTemplate) return true;
+  if (redSUVTemplate && fleetTemplate) return true;
   const { GLTFLoader } = await import('../vendor/examples/jsm/loaders/GLTFLoader.js');
+  const loader = new GLTFLoader();
+  const results = await Promise.allSettled([
+    fleetTemplate || loader.loadAsync(new URL('../assets/vehicles/meadow-cars.glb', import.meta.url).href)
+      .then(({ scene }) => { fleetTemplate = scene; }),
+    redSUVTemplate || loadRedSUV(loader)
+  ]);
+  for (const result of results) {
+    if (result.status === 'rejected') console.warn('[CodePark] Vehicle asset unavailable:', result.reason);
+  }
+  return !!(redSUVTemplate && fleetTemplate);
+}
+
+async function loadRedSUV(loader) {
   const vehicleUrl = new URL('../assets/vehicles/car_red_suv.glb', import.meta.url).href;
-  const gltf = await new GLTFLoader().loadAsync(vehicleUrl);
+  const gltf = await loader.loadAsync(vehicleUrl);
   const template = gltf.scene.getObjectByName('Car_Root');
   if (!template) throw new Error('car_red_suv.glb is missing Car_Root');
   const required = ['Car_Body', 'Wheel_FL', 'Wheel_FR', 'Wheel_RL', 'Wheel_RR',
@@ -187,8 +201,58 @@ function buildRedSUVGLTF(spec) {
   return { root, bodyGroup, wheels, frontPivots, spinners, taillights, spec, headlights, headMat, tailMat };
 }
 
+// The Blender kit stores each unique mesh once. Wheel pivots stay outside the
+// suspension group, and lamp positions come directly from the authored lenses.
+export function buildFleetVehicle(template, spec, THREE) {
+  const parts = ['Body', 'Wheel', 'Head', 'Tail'].map(role => template.getObjectByName(spec.id + '_' + role));
+  if (!parts.every(p => p?.isMesh && p.geometry.attributes.color)) return null;
+  for (const part of parts) {
+    if (!part.geometry.attributes.normal) part.geometry.computeVertexNormals();
+  }
+  const [shell, tire, head, tail] = parts;
+  const root = new THREE.Group();
+  root.userData.assetType = 'glb';
+  const bodyGroup = new THREE.Group();
+  root.add(bodyGroup);
+  const enamel = new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true });
+  const headMat = new THREE.MeshStandardMaterial({ vertexColors: true, emissive: 0xffd789 });
+  const tailMat = new THREE.MeshStandardMaterial({ vertexColors: true, emissive: 0xc62d13 });
+  function mount(part, material, parent) {
+    const mesh = new THREE.Mesh(part.geometry, material);
+    mesh.name = part.name;
+    mesh.castShadow = mesh.receiveShadow = material === enamel;
+    parent.add(mesh);
+    return mesh;
+  }
+  mount(shell, enamel, bodyGroup);
+  const spinners = [];
+  const wheels = spec.wheelOffsets.map(([x, z]) => {
+    const pivot = new THREE.Group();
+    pivot.position.set(x, spec.wheelRadius, z);
+    root.add(pivot);
+    spinners.push(mount(tire, enamel, pivot));
+    return pivot;
+  });
+  const pair = (part, material) => [1, -1].map(side => {
+    const lamp = mount(part, material, bodyGroup);
+    lamp.position.copy(part.position);
+    lamp.position.x *= side;
+    return lamp;
+  });
+  const headlights = pair(head, headMat);
+  const taillights = pair(tail, tailMat);
+  Object.assign(root.userData, { headMat, tailMat, headlights, taillights });
+  return { root, bodyGroup, wheels, frontPivots: wheels.slice(0, 2), spinners,
+    headlights, taillights, spec, headMat, tailMat,
+    dispose() { enamel.dispose(); headMat.dispose(); tailMat.dispose(); } };
+}
+
 export function buildVehicle(spec, THREE) {
   if (spec.id === 'redSUV' && redSUVTemplate) return buildRedSUVGLTF(spec);
+  if (fleetTemplate && spec.id !== 'redSUV') {
+    const model = buildFleetVehicle(fleetTemplate, spec, THREE);
+    if (model) return model;
+  }
   const root = new THREE.Group();
   const bodyGroup = new THREE.Group();
   root.add(bodyGroup);

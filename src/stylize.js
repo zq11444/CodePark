@@ -108,6 +108,7 @@ const uniforms = {
   uHeadlightDir:    { value: new THREE.Vector3(0, 0, 1) },
   uHeadlightUp:     { value: new THREE.Vector3(0, 1, 0) },
   uHeadlightStrength: { value: 0 },
+  uBeamHorizon: { value: null },
   uLamps:           { value: Array.from({ length: 12 }, () => new THREE.Vector4()) }
 };
 
@@ -132,8 +133,16 @@ attribute vec2 brushOffset;
 uniform float uTime;
 `;
 const VERT_HEAD = /* glsl */`
-#ifdef RIVER_REEDS
+#if defined(RIVER_REEDS) || defined(WOODLAND)
   uniform float uSkyTime;
+#endif
+#ifdef WOODLAND
+  uniform vec3 uTreeFocus;
+  uniform vec2 uPlantRange;
+#endif
+#ifdef MOSS_ROCK
+  attribute float stoneHeight;
+  varying float vStoneHeight;
 #endif
 varying vec3 vStylWorldPos;
 varying vec3 vStylWorldNormal;
@@ -269,6 +278,16 @@ const VERT_BODY = /* glsl */`
     // Uniform tree scale: invert the instance rotation without a matrix inverse.
     transformed += (shift * mat3(instanceMatrix)) / length(instanceMatrix[0].xyz);
   #endif
+  #ifdef WOODLAND
+    vec2 root = instanceMatrix[3].xz;
+    float clearance = smoothstep(.64, 2.08, distance(root,uTreeFocus.xz));
+    transformed.y *= .12 + .88 * clearance;
+    #ifdef FERN
+      float breeze = sin(dot(root,vec2(.16,.11)) - uSkyTime*2.6);
+      transformed.xz += vec2(.047,.032) * breeze * transformed.y;
+    #endif
+    transformed *= 1. - smoothstep(uPlantRange.x,uPlantRange.y,distance(root,cameraPosition.xz));
+  #endif
   vec4 stylWorld = vec4( transformed, 1.0 );
   vec3 stylNrm   = objectNormal;
   #ifdef USE_INSTANCING
@@ -276,6 +295,9 @@ const VERT_BODY = /* glsl */`
     stylNrm   = mat3( instanceMatrix ) * stylNrm;
   #endif
   vStylWorldPos    = ( modelMatrix * stylWorld ).xyz;
+  #ifdef MOSS_ROCK
+    vStoneHeight = stoneHeight;
+  #endif
   #ifdef MEADOW
     // Sampled once at planting time, independent of tuft yaw and wind.
     vec2 rootXZ = instanceColor.gb;
@@ -295,6 +317,9 @@ varying vec3 vStylWorldPos;
   uniform vec4 uDriverFocus;
 #endif
 varying vec3 vStylWorldNormal;
+#ifdef MOSS_ROCK
+  varying float vStoneHeight;
+#endif
 #if defined(MEADOW) || defined(MEADOW_GROUND)
   uniform float uTime;
   uniform sampler2D uGrassMap;
@@ -320,26 +345,40 @@ uniform vec3  uHeadlightPosR;
 uniform vec3  uHeadlightDir;
 uniform vec3  uHeadlightUp;
 uniform float uHeadlightStrength;
+uniform sampler2D uBeamHorizon;
 uniform vec4  uLamps[ 12 ];
 
 // Resolve the low beam in the chassis frame. A wide horizontal fan and a
 // much narrower, downward-biased vertical lobe keep light below the crowns.
-float headlamp(vec3 delta, vec3 side, vec3 normalWS) {
+float headlamp(vec3 delta, vec3 side, vec3 normalWS, vec2 channel) {
   float ahead = dot(delta, uHeadlightDir);
   float dist2 = dot(delta, delta);
   if (ahead <= 0. || dist2 >= 22.*22.) return 0.;
   float lateral = abs(dot(delta, side));
   float height = dot(delta, uHeadlightUp);
-  float width = .32 + .76 * ahead;
-  float fan = 1. - smoothstep(.24 * width, width, lateral);
+  float width = .48 + .65 * ahead;
+  if (lateral >= width) return 0.;
+  float fan = 1. - smoothstep(.12 * width, width, lateral);
   float cutoff = 1. - smoothstep(-.055 * ahead, .40 + .10 * ahead, height);
   float lower = smoothstep(-.55 - .44 * ahead, -.18 - .18 * ahead, height);
   float r = sqrt(max(dist2, .0001));
-  float falloff = smoothstep(.0, 1.2, ahead) * (1. - smoothstep(7., 22., r)) / (1. + .008 * dist2);
+  float falloff = smoothstep(.0, 1.45, ahead) * (1. - smoothstep(8., 22., r)) / (1. + .005 * dist2);
+  // Two independent horizons in a horizontal fan, even on banked roads.
+  vec2 fwd = normalize(uHeadlightDir.xz);
+  float depth = dot(delta.xz, fwd);
+  if (depth <= .01 || lower * cutoff <= 0.) return 0.;
+  float across = dot(delta.xz, vec2(fwd.y, -fwd.x));
+  vec2 uv = vec2(.5 + .5 * across/depth, depth/24.);
+  vec4 shadows = texture2D(uBeamHorizon, uv);
+  float horizon = dot(shadows.rg, channel) * 2. - 1.;
+  float clearance = delta.y - horizon * depth;
+  float penumbra = .065 + .014 * depth;
+  float terrain = smoothstep(-penumbra, .12 * penumbra, clearance);
+  float visibility = mix(.085, 1., min(terrain, 1. - dot(shadows.ba, channel)));
   // Soft wrap at grazing angles keeps grass readable. Back slopes stay dark.
   float facing = dot(normalWS, -delta) / r;
-  float diffuse = smoothstep(-.10,.04,facing) * (.32 + .68 * sqrt(max(0.,facing)));
-  return fan * cutoff * lower * falloff * diffuse;
+  float diffuse = smoothstep(-.16,.075,facing) * (.36 + .64 * sqrt(max(0.,facing)));
+  return fan * cutoff * lower * falloff * diffuse * visibility;
 }
 `;
 
@@ -371,6 +410,22 @@ const FRAG_BODY = /* glsl */`
   #elif defined(DOUBLE_SIDED) && !defined(MEADOW)
     if ( ! gl_FrontFacing ) N = - N;
   #endif
+  #ifdef MOSS_ROCK
+    // Static world-space washes. The ground contact stays cool while
+    // upward facets collect broken islands of sunlit moss and lichen.
+    vec3 axis = N*N;
+    vec3 p = vStylWorldPos;
+    float wash = dot(axis,vec3(texture2D(uCoverage,p.zy*.34).r,
+      texture2D(uCoverage,p.xz*.34).r,texture2D(uCoverage,p.xy*.34).r));
+    float grain = dot(axis,vec3(texture2D(uCoverage,p.zy*1.68).r,
+      texture2D(uCoverage,p.xz*1.68).r,texture2D(uCoverage,p.xy*1.68).r));
+    float high = smoothstep(.06,.94,vStoneHeight);
+    float moss = smoothstep(.82,.88,vStoneHeight*.85 + N.y*.15 + wash*.22 + grain*.12);
+    vec3 slate = mix(vec3(.078,.113,.135),vec3(.31,.33,.27),high*.71 + wash*.18 + grain*.11);
+    vec3 turf = mix(vec3(.042,.14,.061),vec3(.32,.49,.075),.50*wash+.34*grain+.16*high);
+    baseColor = mix(slate,turf,moss) * (.71+.29*high);
+    baseColor = mix(baseColor, vec3(.52,.56,.29), .42*smoothstep(.78,.94,grain*wash)*(1.-moss));
+  #endif
   vec3 lampNormal = N;
   vec3 lampColor = baseColor;
   #if defined(MEADOW) || defined(MEADOW_GROUND)
@@ -384,13 +439,15 @@ const FRAG_BODY = /* glsl */`
     // Low beams see less micro-relief than the broad cel lighting.
     vec3 relief = vec3(slope.x, 0., -slope.y);
     relief -= N * dot(N, relief);
-    lampNormal = normalize(N + .12 * relief);
-    N = normalize(N + .78 * relief);
+    // Let the actual hill set the grazing angle, never the tiled detail.
+    float night = uSkyWeights.z;
+    N = normalize(N + mix(.66, .22, night) * relief);
     float gust = meadowGust(p);
     vec3 meadow = mix(uPalette[0], uPalette[1], smoothstep(.19, 1.03, patchValue));
     meadow = mix(meadow, uPalette[3], .40 * gust);
     #ifdef MEADOW_GROUND
-      meadow *= clamp(.79 + diffuseColor.g * .74, .66, 1.12);
+      // Preserve baked contact occlusion separately from the grass texture.
+      meadow *= clamp(.79 + diffuseColor.g * .74, .66, 1.12) * mix(.44, 1., vColor.g);
     #else
       meadow *= diffuseColor.g;
     #endif
@@ -417,6 +474,10 @@ const FRAG_BODY = /* glsl */`
       dls.shadowRadius,
       vDirectionalShadowCoord[ 0 ]
     ) : 1.0;
+    // Fade the outer edge of the moving shadow camera, not the world.
+    vec2 rim = abs(vDirectionalShadowCoord[0].xy - .5);
+    float edgeFade = smoothstep(.405, .495, max(rim.x, rim.y));
+    shadowMask = mix(shadowMask, 1., edgeFade);
   #endif
 
   #if defined(MEADOW) || defined(MEADOW_GROUND)
@@ -438,6 +499,8 @@ const FRAG_BODY = /* glsl */`
   vec2 drift = vec2(.82,.57) * uSkyTime * 1.15;
   float cloud = texture2D(uCoverage, (cloudXZ - drift) / 158.0).r;
   float cover = cloud * dot(uSkyWeights, vec3(.39,.31,.085));
+  // Skylight fills moon shadows. Local lamps are added separately below.
+  shadowMask = mix(shadowMask, 1., .23 * uSkyWeights.z);
   float lit = clamp(term * shadowMask * (1.0-cover), 0.0, 1.0);
 
   // ---- 亮部：底色 × 暖阳；暗部：底色 × 冷紫 ----
@@ -459,9 +522,9 @@ const FRAG_BODY = /* glsl */`
   vec3 nightGlow = vec3(0.);
   if (uHeadlightStrength > .001) {
     vec3 side = cross(uHeadlightUp, uHeadlightDir);
-    float beam = headlamp(vStylWorldPos - uHeadlightPosL, side, lampNormal)
-               + headlamp(vStylWorldPos - uHeadlightPosR, side, lampNormal);
-    nightGlow += vec3(1., .85, .57) * beam * uHeadlightStrength;
+    float beam = headlamp(vStylWorldPos - uHeadlightPosL, side, lampNormal, vec2(1.,0.))
+               + headlamp(vStylWorldPos - uHeadlightPosR, side, lampNormal, vec2(0.,1.));
+    nightGlow += vec3(1., .81, .53) * (beam / (1. + .35 * beam)) * uHeadlightStrength;
   }
 
   for (int i = 0; i < 12; i++) {
@@ -482,6 +545,8 @@ const FRAG_BODY = /* glsl */`
   #ifdef PAINT_RIVER
     shaded = riverColor(shaded, vStylWorldPos, vUv, uSkyWeights, uSkyTime, cover, diffuseColor.a);
     lampColor = shaded * .40;
+  #elif defined(MOSS_ROCK) || defined(WOODLAND)
+    nightGlow *= .47;
   #elif defined(MEADOW)
     // The existing blade gradient also encodes how exposed the tip is.
     nightGlow *= .36 + .55 * smoothstep(.76, 1.22, diffuseColor.g);
@@ -615,6 +680,7 @@ export function updateNightLighting(state) {
   if (state.headR) uniforms.uHeadlightPosR.value.copy(state.headR);
   if (state.dir) uniforms.uHeadlightDir.value.copy(state.dir);
   if (state.up) uniforms.uHeadlightUp.value.copy(state.up);
+  if ('horizon' in state) uniforms.uBeamHorizon.value = state.horizon;
   if (Number.isFinite(state.strength)) uniforms.uHeadlightStrength.value = state.strength;
   if (Array.isArray(state.lamps)) {
     for (let i = 0; i < LAMP_SLOTS; i++) {

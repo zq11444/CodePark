@@ -13,6 +13,9 @@ import { forestFloor } from './forest-floor.js';
 import { buildRiverbank } from './riverbank.js';
 import { paintRiver } from './river.js';
 import { skyMaterial } from './atmosphere.js';
+import { mountainRange } from './mountains.js';
+import { buildWoodland } from './woodland.js';
+import { buildWildlife } from './wildlife.js';
 import { stylizeMaterial, getWindTime, MOODS, skyWeights, skyClock } from './stylize.js';
 import { getEnvironmentKit, createKitMaterial } from './environment-assets.js';
 import { createTerrainField, drivingSurfaceSampler, smoothstep, terrainMeshSampler } from './terrain.js';
@@ -42,7 +45,6 @@ const EDGE_LINE = Object.freeze({ inset: 0.22, width: 0.12 });
 const PAD_HEIGHT = 0.026;
 const endRound = Object.freeze({ x: TIMELINE_NODES[2].roadX - 7.5, z: TIMELINE_NODES[2].roadZ + 8 });
 export const RESERVED_GARAGE = Object.freeze({ x: -78, z: 26, radius: 5.4, y: 0.55 });
-export const RESERVED_EXHIBIT = Object.freeze({ x: 26, z: 2, radius: 7.0, y: 0 });
 const RIVER_SPEC = Object.freeze({
   halfWidth: 3.1,
   bankWidth: 2.2,
@@ -105,6 +107,7 @@ let forest = null;
 let terrainMesh = null;  // 静态 AO 烘焙目标：Terrain_Heightfield 的顶点色
 let terrainBaseColors = null;
 let horizonForestEntries = []; // 边界森林 AO 遮挡源（构建地形时收集）
+let woodlandShade = [];
 let staticAOBakeInfo = null;  // 烘焙统计，便于验证 / 调参
 const riverSamples = [];
 
@@ -124,6 +127,12 @@ export function getTerrainHeightAt(x, z) {
     return drivingHeight(x, z);
   }
   return terrainField ? terrainField.heightAt(x, z) : 0;
+}
+
+// Fast triangle sampler for the headlight fan, including the forest beyond
+// the map. Avoid querying the road collision grid thousands of times a frame.
+export function getGroundHeight(x, z) {
+  return forest.heightAt(x, z);
 }
 
 export function getTerrainNormalAt(x, z) {
@@ -408,7 +417,7 @@ function buildForestHorizon() {
     if (Math.hypot(x, z) < 9) return false;
     if (Math.hypot(x - endRound.x, z - endRound.z) < 9.5) return false;
     if (onRoadSurface(x, z, 0.5)) return false;
-    if (isInReservedGaragePad(x, z, 0.8) || isInReservedExhibitPad(x, z, 0.8)) return false;
+    if (isInReservedGaragePad(x, z, 0.8)) return false;
     if (isInRiverReserve(x, z, 0.6)) return false;
     return true;
   };
@@ -548,6 +557,7 @@ export function bakeStaticVertexAO() {
   const base = terrainBaseColors;
   const GRID = Math.sqrt(posArray.count);
   const occluders = [...(riverWater?.bankOccluders ?? [])];
+  occluders.push(...woodlandShade);
   let nearTreeCount = 0;
   let boundaryForestCount = 0;
   let rockCount = 0;
@@ -678,7 +688,7 @@ export function makeContactShadow(x, z, radius, opacity = 0.3) {
   const patch = new THREE.Mesh(
     new THREE.PlaneGeometry(radius * 2, radius * 2),
     new THREE.MeshBasicMaterial({
-      map: getContactShadowTexture(), transparent: true, opacity, depthWrite: false,
+      map: getContactShadowTexture(), color: 0, fog: false, transparent: true, opacity, depthWrite: false,
       polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2
     })
   );
@@ -693,20 +703,27 @@ export function makeContactShadow(x, z, radius, opacity = 0.3) {
 // 合批为 1 个 InstancedMesh（MeshBasicMaterial + 共享纹理），大幅削减 draw call。
 // 动态阴影（石雕字母倒地后跟随移动、改 opacity）必须走上面的 makeContactShadow。
 let staticShadowPool = null;
-export function makeStaticContactShadow(x, z, radius, opacity = 0.3, groundY = 0) {
+export function makeStaticContactShadow(x, z, radius, opacity = 0.3, groundY = null) {
   if (!staticShadowPool) {
     const CAP = 256;
     staticShadowPool = {
       mesh: new THREE.InstancedMesh(
         new THREE.PlaneGeometry(1, 1),
         new THREE.MeshBasicMaterial({
-          map: getContactShadowTexture(), transparent: true, opacity: 0.3,
+          map: getContactShadowTexture(), color: 0, fog: false, transparent: true, opacity: 0.3,
           depthWrite: false, polygonOffset: true,
           polygonOffsetFactor: -2, polygonOffsetUnits: -2
         }),
         CAP
       ),
-      dummy: new THREE.Object3D(), color: new THREE.Color(), count: 0, cap: CAP
+      dummy: new THREE.Object3D(), color: new THREE.Color(), count: 0, cap: CAP,
+      planeNormal: new THREE.Vector3(0, 0, 1), slope: new THREE.Vector3()
+    };
+    // Black RGB cannot tint the ground. Use instanceColor for opacity instead.
+    staticShadowPool.mesh.material.onBeforeCompile = shader => {
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <color_fragment>', 'diffuseColor.a *= vColor.r;'
+      );
     };
     staticShadowPool.mesh.renderOrder = 6;
     staticShadowPool.mesh.frustumCulled = false;
@@ -714,12 +731,18 @@ export function makeStaticContactShadow(x, z, radius, opacity = 0.3, groundY = 0
   }
   const p = staticShadowPool;
   if (p.count >= p.cap) return null;
-  p.dummy.position.set(x, groundY + 0.02, z);
-  p.dummy.rotation.set(-Math.PI / 2, 0, 0);
+  p.dummy.position.set(x, (groundY ?? 0) + 0.02, z);
+  // Trees and rocks sit on the local tangent plane. Building pads stay level.
+  if (groundY != null && groundHeight && Math.max(Math.abs(x), Math.abs(z)) <= GROUND_SIZE / 2) {
+    groundHeight(x, z, p.slope);
+    p.dummy.quaternion.setFromUnitVectors(p.planeNormal, p.slope);
+  } else {
+    p.dummy.rotation.set(-Math.PI / 2, 0, 0);
+  }
   p.dummy.scale.set(radius * 2, radius * 2, 1);
   p.dummy.updateMatrix();
   p.mesh.setMatrixAt(p.count, p.dummy.matrix);
-  // 用 instanceColor 承载不同 opacity（基础 opacity=0.3，越亮越淡）
+  // 实例颜色携带相对于基础透明度 0.3 的倍率。
   const k = Math.max(0.2, Math.min(1.5, opacity / 0.3));
   p.mesh.setColorAt(p.count, p.color.setRGB(k, k, k));
   p.count++;
@@ -764,7 +787,7 @@ export function makeCarContactShadow(width = 3.4, length = 4.1) {
   const patch = new THREE.Mesh(
     new THREE.PlaneGeometry(width, length),
     new THREE.MeshBasicMaterial({
-      map: getCarContactTexture(), transparent: true, opacity: 0.66,
+      map: getCarContactTexture(), color: 0, transparent: true, opacity: 0.66,
       depthWrite: false, polygonOffset: true,
       polygonOffsetFactor: -5, polygonOffsetUnits: -5, fog: false
     })
@@ -809,7 +832,7 @@ export function makeWheelContactShadows(
     const patch = new THREE.Mesh(
       new THREE.PlaneGeometry(side, side),
       new THREE.MeshBasicMaterial({
-        map: getWheelContactTexture(), transparent: true, opacity: 0.5,
+        map: getWheelContactTexture(), color: 0, transparent: true, opacity: 0.5,
         depthWrite: false, polygonOffset: true,
         polygonOffsetFactor: -6, polygonOffsetUnits: -6, fog: false
       })
@@ -1010,7 +1033,6 @@ function prepareTerrainField() {
     { x: GARAGE_X, z: GARAGE_Z, halfW: 9.0, halfD: 8.2, y: 0, blend: 3.5 },
     { x: 18, z: -8, halfW: 16.0, halfD: 5.0, y: 0, blend: 3.0 },
     { x: RESERVED_GARAGE.x, z: RESERVED_GARAGE.z, radius: 5.8, y: RESERVED_GARAGE.y, blend: 3.5 },
-    { x: RESERVED_EXHIBIT.x, z: RESERVED_EXHIBIT.z, radius: 7.0, y: RESERVED_EXHIBIT.y, blend: 3.0 },
     { x: 50, z: 8, radius: 4.5, y: 0, blend: 3.0 }
   ];
   for (const node of TIMELINE_NODES) {
@@ -1315,8 +1337,6 @@ export function buildTimelineRoad(model, registerStaticBox) {
   const startRound = { x, z };
   const baked = mountRoadModel(scene, model, mainRoadPlan, gravelRoadPlan, registerStaticBox);
   const surfaces = baked || buildFallbackRoad(startRound);
-  const exhibitPad = new THREE.MeshStandardMaterial({ color: 0x746451, roughness: 1.0, metalness: 0 });
-  surfaces.push(addRoadPad(RESERVED_EXHIBIT.x, RESERVED_EXHIBIT.z, 6.4, exhibitPad, 'ReservedExhibitPad'));
   drivingHeight = drivingSurfaceSampler(groundHeight, surfaces.map(mesh => mesh.geometry));
   buildGravelPebbles(gravelRoadPlan.samples);
   return { startRound, endRound };
@@ -1660,13 +1680,9 @@ export function isInRiverReserve(x, z, margin = 0) {
   return false;
 }
 
-// 山脚车库预留地和出生点旁的展台预留地，先进入净空总闸，后期直接落建筑即可。
+// 山脚车库预留地。
 export function isInReservedGaragePad(x, z, margin = 0) {
   return Math.hypot(x - RESERVED_GARAGE.x, z - RESERVED_GARAGE.z) < RESERVED_GARAGE.radius + margin;
-}
-
-export function isInReservedExhibitPad(x, z, margin = 0) {
-  return Math.hypot(x - RESERVED_EXHIBIT.x, z - RESERVED_EXHIBIT.z) < RESERVED_EXHIBIT.radius + margin;
 }
 
 // 草海 / 岩石 / 积木 / 碎石共用的净空总闸：公路 + 起点圆盘 + 展板 + 停车区 + 车库平台 + 水岸 + 河道 + 预留地。
@@ -1677,8 +1693,7 @@ export function isInExcludedArea(x, z, margin = 0) {
     isInShowcaseBoard(x, z, margin) ||
     isInGaragePad(x, z, margin) ||
     (typeof isInRiverReserve === 'function' && isInRiverReserve(x, z, margin)) ||
-    (typeof isInReservedGaragePad === 'function' && isInReservedGaragePad(x, z, margin)) ||
-    (typeof isInReservedExhibitPad === 'function' && isInReservedExhibitPad(x, z, margin));
+    (typeof isInReservedGaragePad === 'function' && isInReservedGaragePad(x, z, margin));
 }
 
 export function canPlaceProp(x, z, radius = 0, clearance = ROAD_CLEARANCE) {
@@ -1949,7 +1964,7 @@ function buildGroundDetails() {
     distance: roadEdgeDistance(road),
     // The mesh outline already includes the turning pads. Keep all other reserves.
     allowed: (x, z) => !isInGaragePad(x,z) && !isInParkingZone(x,z) && !isInShowcaseBoard(x,z) &&
-      !isInRiverReserve(x,z) && !isInReservedGaragePad(x,z) && !isInReservedExhibitPad(x,z)
+      !isInRiverReserve(x,z) && !isInReservedGaragePad(x,z)
   };
   if (!buildMeadow(scene, terrainMesh.geometry, GROUND_SIZE, allowed, verge)) {
     buildFallbackGrass();
@@ -2305,6 +2320,16 @@ function getRockPool() {
     scene.add(mesh);
     meshes.push(mesh);
   }
+  // One height mask per source shape, independent of GLB aspect ratio and yaw.
+  for (const {geometry, material} of meshes) {
+    material.defines.MOSS_ROCK = 1;
+    geometry.computeBoundingBox();
+    const {min, max} = geometry.boundingBox;
+    const p = geometry.attributes.position;
+    const heights = Float32Array.from({length:p.count}, (_,i) =>
+      (p.getY(i)-min.y)/Math.max(.001,max.y-min.y));
+    geometry.setAttribute('stoneHeight', new THREE.BufferAttribute(heights,1));
+  }
   rockPool = {
     meshes,
     counts: meshes.map(() => 0),
@@ -2328,12 +2353,14 @@ export function addRockPile(cx, cz, pieces) {
     const slot = pool.counts[variant];
     if (slot >= pool.cap) continue;
     const mesh = pool.meshes[variant];
-    const groundY = getTerrainHeightAt(x, z);
+    const groundY = forest.heightAt(x, z);
     if (pool.kitMode) {
-      // Kit 资产：底点归零、最大边归一化为 1.0；沿用岩堆原尺寸档位与脚下阴影半径。
-      pool.dummy.position.set(x, groundY, z);
+      // Fit the main boulder to its existing collision circle. Sink the
+      // contact edge slightly into the rendered mesh on sloped ground.
+      const width = solid ? 1.56 : 1.16;
+      pool.dummy.position.set(x, groundY - size*.072, z);
       pool.dummy.rotation.set(0, Math.random() * Math.PI * 2, 0);
-      pool.dummy.scale.set(size * 1.05, size * 0.95, size * 1.05);
+      pool.dummy.scale.set(size * width, size * (solid ? 1.32 : .97), size * width);
     } else {
       pool.dummy.position.set(x, groundY + size * 0.52, z);
       pool.dummy.rotation.set(Math.random() * 0.5, Math.random() * Math.PI, Math.random() * 0.4);
@@ -2554,6 +2581,7 @@ function buildDeadwood() {
 export function buildEnvironment(ctx) {
   setupEnvContext(ctx);
   skyDome = makeSkyDome(scene, HORIZON);
+  scene.add(mountainRange(skyWeights, skyClock, matchMedia('(pointer: coarse)').matches));
   prepareRoadNetwork();
   prepareRiver();
   prepareTerrainField();
@@ -2566,7 +2594,14 @@ export function buildEnvironment(ctx) {
   buildWindLines();
   buildProps();
   buildDeadwood();
+  woodlandShade = buildWoodland(scene, trees, horizonForestEntries, forest.heightAt,
+    canPlaceProp, seededRandom(0xb10b5), matchMedia('(pointer: coarse)').matches);
   buildStreetlights(ctx.lantern);
   batchTreesForRender();
   bakeStaticVertexAO();
+  return buildWildlife(scene, {
+    trees, edge: horizonForestEntries, shrubs: woodlandShade, bank: riverWater.fireflySites,
+    ground: forest.heightAt, allowed: canPlaceProp, random: seededRandom(0xf10a7),
+    coarse: matchMedia('(pointer: coarse)').matches, clock: skyClock, mood: skyWeights
+  });
 }

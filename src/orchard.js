@@ -31,7 +31,9 @@ function randomSource(seed) {
 }
 
 // Opaque cutouts avoid transparent sorting. One shared brush per level of detail.
-function brushMap(distant) {
+const brushes = new Map();
+export function brushMap(distant) {
+  if (brushes.has(distant)) return brushes.get(distant);
   const rand = randomSource(739);
   const canvas = document.createElement('canvas');
   canvas.width = canvas.height = 256;
@@ -70,12 +72,13 @@ function brushMap(distant) {
   }
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
+  brushes.set(distant, tex);
   return tex;
 }
 
 // Each quad keeps the emitter normal. Only its corners follow the camera,
 // so rotating the camera does not rotate the tree's light/shadow boundary.
-function cards() {
+export function cards() {
   const pos=[], norm=[], uv=[], offsets=[], colors=[], indices=[];
   return {
     add(center, normal, rgb, width, height, angle, wood=false) {
@@ -139,6 +142,7 @@ function distantCards(clusters) {
 // Keep a clear line of sight to the vehicle even when driving under a canopy.
 // The core still casts its full shadow. Dithering avoids transparency sorting.
 const focus = new THREE.Vector3();
+export { focus as treeFocus };
 let updateEdge = null;
 export function updateTreeFocus(position) {
   focus.copy(position);

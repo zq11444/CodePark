@@ -384,7 +384,7 @@ check('main road + gravel road are real vertex-colored meshes with two widths an
   /buildRoadRibbon\(mainRoadPlan\.samples/.test(envSrc) &&
   /buildRoadRibbon\(gravelRoadPlan\.samples/.test(envSrc) &&
   /GravelRoad_Ribbon/.test(envSrc) && /MainRoad_Ribbon/.test(envSrc) &&
-  /const RESERVED_GARAGE = Object\.freeze/.test(envSrc) && /const RESERVED_EXHIBIT = Object\.freeze/.test(envSrc) &&
+  /const RESERVED_GARAGE = Object\.freeze/.test(envSrc) && !/RESERVED_EXHIBIT|ReservedExhibitPad/.test(envSrc) &&
   /function buildMainRoadMarkings/.test(envSrc) && /MainRoad_Markings/.test(envSrc) &&
   /function appendMarkingStrip/.test(envSrc) && /function markingCrown/.test(envSrc) &&
   /0xe9d5a0/.test(envSrc) && /0xe7e1d3/.test(envSrc) &&
@@ -658,12 +658,13 @@ check('sun bias=-0.0001 and normalBias cut to 0.002',
 check('sun shadow camera tightened to ±45',
   /const SUN_SHADOW_EXTENT = 45;/.test(mainSrc) &&
   /sun\.shadow\.camera\.left = -SUN_SHADOW_EXTENT;/.test(mainSrc));
-check('sun follows exact car position without lerp',
-  /sun\.position\.set\(\s*car\.position\.x \+ SUN_OFFSET\.x, SUN_OFFSET\.y, car\.position\.z \+ SUN_OFFSET\.z\s*\)/.test(mainSrc) &&
-  /sun\.target\.position\.set\(car\.position\.x, car\.position\.y, car\.position\.z\)/.test(mainSrc));
+check('sun follows the car with a stable light direction and texel-aligned shadows',
+  /sun\.position\.copy\(target\)\.add\(SUN_OFFSET\)/.test(mainSrc) &&
+  /sun\.target\.position\.copy\(car\.position\)/.test(mainSrc) &&
+  /Math\.round\(x \/ step\)/.test(mainSrc) && /Math\.round\(y \/ step\)/.test(mainSrc));
 check('car matrix refreshed before sun sync, both before render',
   /car\.updateMatrixWorld\(true\);\s*\n\s*updateSunShadow\(\);/.test(mainSrc) &&
-  /updateSunShadow\(\);\s*\n\s*updateHud\(dt\);\s*\n\s*renderer\.render/.test(mainSrc));
+  /updateSunShadow\(\);\s*updateStylize\(sun, dt\);\s*updateHud\(dt\);\s*renderer\.render/.test(mainSrc));
 
 // 用真实 Three.js 实例化贴地阴影，量宽度/高度/透明度/位置
 const savedDoc = globalThis.document;
@@ -692,6 +693,8 @@ globalThis.document = {
 const shadowApi = globalThis.__shadowApi;
 const carAO = shadowApi.makeCarContactShadow();
 const wheelAO = shadowApi.makeWheelContactShadows();
+check('contact shadows cannot brighten dark road pixels at night',
+  [carAO, ...wheelAO].every(p => p.material.color.getHex() === 0 && !p.material.fog));
 globalThis.document = savedDoc;
 check(`car AO width covers both wheel outer edges (${carAO.geometry.parameters.width})`,
   carAO.geometry.parameters.width >= 2 * (1.02 + 0.15) &&

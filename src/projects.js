@@ -40,11 +40,13 @@ export const TIMELINE_NODES = [
     roadZ: 38
   },
   {
-    date: '2025.Q2',
-    title: 'Vue 进阶项目（筹备中）',
-    poster: 'valley',
-    description: '下一个里程碑正在开发中，敬请期待',
-    status: 'coming_soon',
+    date: 'yshenyi.ink',
+    title: '神的网站',
+    description: '关于我 · 个人简介、开源贡献与技术栈',
+    url: 'https://yshenyi.ink/about',
+    previewImage: new URL('../assets/yshenyi-about.jpg', import.meta.url).href,
+    openInNewTab: true,
+    status: 'published',
     x: -28,
     z: 55,
     roadX: -42,
