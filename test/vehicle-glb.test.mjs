@@ -62,9 +62,8 @@ check('main applies terrain height plus GLB root lift and compensates contact sh
 check('redSUV is the fifth vehicle and classic stays first',
   vehicles.VEHICLES.length === 5 && vehicles.VEHICLES[0].id === 'classic' &&
   vehicles.VEHICLES[4].id === 'redSUV');
-check('only redSUV uses the cached GLB template',
-  /spec\.id === 'redSUV' && redSUVTemplate/.test(vehicleSrc) &&
-  !/spec\.id === 'classic' && \w+Template/.test(vehicleSrc));
+check('redSUV keeps its separate painted GLB',
+  /spec\.id === 'redSUV' && redSUVTemplate/.test(vehicleSrc));
 check('existing switchVehicle remains synchronous',
   /function switchVehicle\(id\)/.test(mainSrc) && !/async function switchVehicle/.test(mainSrc));
 

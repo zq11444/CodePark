@@ -1,12 +1,13 @@
 import { loadBlogSign } from './blog-sign.js';
 import { loadLantern } from './lantern.js';
+import { createBeamShadows } from './headlight-shadows.js';
 import * as THREE from 'three';
 import { TIMELINE_NODES } from './projects.js';
 import {
   GROUND_SIZE, LIMIT, buildEnvironment, makeContactShadow, makeStaticContactShadow,
   makeCarContactShadow, makeWheelContactShadows, updateTrees, syncObstacleInstances,
   isInParkingZone, applySkyMood, streetlightLens, setStreetlightMood, getStreetlightHeads,
-  getTerrainHeightAt, getRoadInfoAt, isOnTurnaround
+  getTerrainHeightAt, getGroundHeight, getRoadInfoAt, isOnTurnaround
 } from './env.js';
 import {
   buildSiteTitleSculpture, knockDownLetter, syncLetterCollision, updateFallenLetters, letterOBB,
@@ -164,7 +165,8 @@ let garage;
 let updateWildlife;
 {
   const assetsReady = Promise.all([
-    loadRoadModel(), loadGarageModel(), loadBlogSign(), loadLantern(), preloadMeadow(), preloadOrchard()
+    loadRoadModel(), loadGarageModel(), loadBlogSign(), loadLantern(),
+    preloadMeadow(), preloadOrchard(), loadVehicleAssets()
   ]);
   await preloadEnvironmentKit();
   const [roadModel, garageModel, blogSign, lantern] = await assetsReady;
@@ -187,13 +189,15 @@ const tracks = createTrackPool(scene);
 // ------------------------------------------------------------
 // 车轮半径决定触地高度；换车后尺寸 / 碰撞 / 阴影均以当前车型 spec 为真值。
 
+async function loadVehicleAssets() {
+  try {
+    await preloadVehicles();
+  } catch (err) {
+    console.warn('[CodePark] Using procedural vehicles:', err);
+  }
+}
 let vehicleId = 'classic';
 let spec = getVehicleSpec(vehicleId);
-try {
-  await preloadVehicles();
-} catch (err) {
-  console.error('[CodePark] redSUV GLB unavailable, using procedural vehicles:', err);
-}
 let vehicle = buildVehicle(spec, THREE);
 let car = vehicle.root;
 let body = vehicle.bodyGroup;
@@ -403,6 +407,7 @@ function switchVehicle(id) {
   const pz = car.position.z;
   const h = heading;
   scene.remove(car);
+  vehicle.dispose?.();
   for (const patch of wheelAO) { car.remove(patch); patch.geometry.dispose(); patch.material.dispose(); }
   if (carAO) { car.remove(carAO); carAO.geometry.dispose(); carAO.material.dispose(); }
 
@@ -448,6 +453,7 @@ const headWorldL = new THREE.Vector3();
 const headWorldR = new THREE.Vector3();
 const headDirWorld = new THREE.Vector3();
 const headUpWorld = new THREE.Vector3();
+const beamShadows = createBeamShadows(THREE, getGroundHeight, trees, lampPosts, obstacles);
 function applyMood(mood) {
   if (!MOODS[mood]) return;
   const immediate = currentMood === mood || reduceMotionQuery?.matches;
@@ -506,6 +512,7 @@ function updateNightLights() {
   const target = headlightsOn ? MOODS[currentMood].headlight : 0;
   headlightBlend += (target - headlightBlend) * (1 - Math.exp(-6 * frameDt));
   updateNightLighting({
+    horizon: headlightBlend > .001 ? beamShadows(headWorldL, headWorldR, headDirWorld) : null,
     headL: headWorldL, headR: headWorldR, dir: headDirWorld, up: headUpWorld, strength: headlightBlend
   });
 }
@@ -1138,13 +1145,20 @@ function updateLetterLandingDust() {
   }
 }
 
+const shadowRight = new THREE.Vector3();
+const shadowUp = new THREE.Vector3();
 function updateSunShadow() {
-  // 零延迟：只用 car 当前这一帧的精确 (x,z)，绝不跟随带 lerp 的相机，也不对光源做 lerp。
-  // 光源高度固定为 SUN_OFFSET.y（与车身颠簸无关，避免影子随避震上下漂）。
-  sun.position.set(
-    car.position.x + SUN_OFFSET.x, SUN_OFFSET.y, car.position.z + SUN_OFFSET.z
-  );
-  sun.target.position.set(car.position.x, car.position.y, car.position.z);
+  // Snap the shadow camera in light space, keeping the direction independent
+  // of terrain height. One texel is about 4.4 cm at the current resolution.
+  const step = 2 * SUN_SHADOW_EXTENT / sun.shadow.mapSize.x;
+  shadowRight.set(SUN_OFFSET.z, 0, -SUN_OFFSET.x).normalize();
+  shadowUp.crossVectors(SUN_OFFSET, shadowRight).normalize();
+  const target = sun.target.position.copy(car.position);
+  const x = target.dot(shadowRight);
+  const y = target.dot(shadowUp);
+  target.addScaledVector(shadowRight, Math.round(x / step) * step - x);
+  target.addScaledVector(shadowUp, Math.round(y / step) * step - y);
+  sun.position.copy(target).add(SUN_OFFSET);
   // 目标点在 render 之前必须立刻刷新世界矩阵，否则这一帧阴影相机还在用上一帧朝向。
   sun.updateMatrixWorld();
   sun.target.updateMatrixWorld();
@@ -1282,6 +1296,7 @@ function updateNodeCard(node) {
   nodeTitleEl.textContent = node.title;
   nodeDescEl.textContent = node.cardDescription ?? node.description;
   nodeActions.hidden = !published;
+  document.querySelector('#btnNewTab').hidden = !!node.openInNewTab;
   nodeCard.classList.add('is-visible');
 }
 
@@ -1386,8 +1401,8 @@ function selectStation(node) {
 function openPreview(node) {
   closeHudPanel();
   if (!node || node.status !== 'published') return;
-  // 窄屏不嵌入第三方桌面布局：390px 宽的弹窗装不下 500px 的站点，直接交给新标签页。
-  if (window.matchMedia('(max-width: 640px)').matches) {
+  // 限制 iframe 嵌入的站点和窄屏设备直接打开原网页。
+  if (node.openInNewTab || window.matchMedia('(max-width: 640px)').matches) {
     openInNewTab(node);
     return;
   }
@@ -2073,11 +2088,11 @@ function animate() {
   // 不存在跨帧 lerp，也不存在"车先动、影子后动"的 1 帧延迟。
   updateAtmosphere(dt, reduceMotionQuery?.matches);
   updateWildlife(car.position, renderer.domElement.height);
-  updateStylize(sun, dt);
   updateNightLights();
   if (postfx) postfx.begin();
   car.updateMatrixWorld(true);
   updateSunShadow();
+  updateStylize(sun, dt);
   updateHud(dt);
   renderer.render(scene, camera);
   if (postfx) postfx.end();

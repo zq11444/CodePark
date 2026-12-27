@@ -186,24 +186,22 @@ def station_titles(collection, screen):
     bpy.context.scene.collection.children.link(preview)
     structure = list(collection.objects)
     for i,(title,caption,poster) in enumerate([
-            (SITE,DOMAIN,None),("Vue 进阶项目","STATION 02","valley"),("更多创意探索","STATION 03","balloon")]):
+            (SITE, DOMAIN, None),
+            ("神的网站", "yshenyi.ink", ROOT / "assets/yshenyi-about.jpg"),
+            ("更多创意探索", "STATION 03", SOURCE.with_name("balloon.png"))]):
         offset = i*8.65
         if poster:
             for source in structure:
                 if source.name == "Blog_Screen":
-                    copy = screen.create(preview, image_path=SOURCE.with_name(poster+".png"),
+                    copy = screen.create(preview, image_path=poster,
                                          uv_at=screen_uv, emission=.68)
                 else:
                     copy = source.copy()
                     preview.objects.link(copy)
                 copy.location.x = offset
         words = Part("Blog_Name"+str(i))
-        if i == 1:
-            words.text("Vue",(-1.202,5.95,.567),1.082,.48,.045,"285e49",font=latin)
-            words.text("进阶项目",(.567,5.945,.567),2.204,.582,.045,"532b1b",font=projects)
-        else:
-            words.text(title,(0,5.945,.567),3.423,.681 if not i else .591,.045,"532b1b",
-                       font=brush if not i else projects)
+        words.text(title,(0,5.945,.567),2.76 if i == 1 else 3.423,.591 if i == 2 else .681,.045,
+                   "532b1b",font=brush if not i else projects)
         obj = words.create(collection)
         obj["stationTitle"] = title
         obj.location.x = offset
