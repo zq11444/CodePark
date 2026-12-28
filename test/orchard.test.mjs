@@ -60,7 +60,7 @@ for (const coarse of [false, true]) {
 }
 
 test('dense forest detail has no order-based cap and clears on reset', () => {
-  const candidates = Array.from({length: 40}, (_,i) => ({x: 90+i*.05, z: 90, active: false}));
+  const candidates = Array.from({length: 40}, (_,i) => ({x: PLAY_LIMIT+i*.05, z: PLAY_LIMIT, active: false}));
   const sizes = [];
   const update = detailUpdater([{candidates}], forestDetailRange(false), group => {
     sizes.push(group.candidates.filter(tree => tree.active).length);

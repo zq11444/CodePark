@@ -26,7 +26,7 @@ const paint = new Proxy({
   createLinearGradient: () => ({ addColorStop() {} }),
   createRadialGradient: () => ({ addColorStop() {} })
 }, { get: (target, key) => target[key] ?? (() => {}) });
-function createScene(roadModel, registerStaticBox, lantern = null, lampPosts = []) {
+function createScene(roadModel, registerStaticBox = () => {}, lantern = null, lampPosts = []) {
   const scene = new THREE.Scene();
   globalThis.document = { createElement: () => ({ getContext: () => paint }) };
   globalThis.matchMedia = () => ({ matches: false });
@@ -196,7 +196,9 @@ test('the Blender roads load, follow the terrain and drive on the rendered trian
   const bytes = readFileSync(new URL('../assets/environment/codepark-road.glb', import.meta.url));
   const gltf = await new GLTFLoader().parseAsync(Uint8Array.from(bytes).buffer, '');
   const boxes = [];
-  const world = createScene(gltf.scene, (...box) => boxes.push(box));
+  const world = createScene(gltf.scene, (...box) => {
+    if (box[4] !== 'hamlet' && box[4] !== 'pickets' && box[4] !== 'landing') boxes.push(box);
+  });
   const get = name => world.getObjectByName(name);
   assert.ok(get('CodePark_Road'), 'missing or stale road model');
   assert.equal(get('MainRoad_EndPad'), undefined);

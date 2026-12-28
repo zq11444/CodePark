@@ -1,7 +1,12 @@
+import { pavedDistance } from './pass.js';
 import * as THREE from 'three';
 import { terrainMeshSampler } from './terrain.js';
 import { stylizeMaterial } from './stylize.js';
 
+import { cropAt, lakeDistance } from './regions.js';
+import { EXTENT, TILE, trailDistance } from './forest-floor.js';
+
+let streamGrass;
 let assets;
 const tiles = [];
 // Both tiers stay rooted in the same scatter. No mesh swap when driving.
@@ -138,7 +143,7 @@ function flowerGeometry() {
   return g;
 }
 
-export function buildMeadow(scene, terrain, size, allowed, verge) {
+export function buildMeadow(scene, terrain, size, allowed, verge, floor) {
   if (!assets) return false;
   const { blade, flower } = assets;
   paintBlades(blade);
@@ -147,7 +152,7 @@ export function buildMeadow(scene, terrain, size, allowed, verge) {
   const petals = flowerGeometry();
   const petalMat = meadowMaterial({ alphaMap: flower, alphaTest: .46 });
   const palette = [0xfffce3, 0xffbdcd, 0xffdc63].map(hex => new THREE.Color(hex));
-  const height = terrainMeshSampler(terrain, size);
+  const height = floor?.heightAt || terrainMeshSampler(terrain, size);
   let seed = 7591;
   const rand = () => (seed = Math.imul(seed, 1664525) + 1013904223 >>> 0) / 4294967296;
   // New roadside cells must not change the random sequence in the existing field.
@@ -167,7 +172,7 @@ export function buildMeadow(scene, terrain, size, allowed, verge) {
     mesh.setMatrixAt(index, dummy.matrix);
   }
 
-  function addTile(geometry, tier, x, z, layers) {
+  function addTile(geometry, tier, x, z, layers, target = tiles, span = tier.span, range = tier.end) {
     const count = layers.reduce((sum, layer) => sum + layer.length / 4, 0);
     if (!count) return;
     const mesh = new THREE.InstancedMesh(geometry, tier === cover ? coverMat : grassMat, count);
@@ -175,7 +180,7 @@ export function buildMeadow(scene, terrain, size, allowed, verge) {
     mesh.receiveShadow = true;
     let index = 0;
     const ends = layers.map((layer, k) => {
-      const end = tier.end - k * tier.spread / layers.length;
+      const end = range * (1 - k * tier.spread / (tier.end * layers.length));
       for (let j = 0; j < layer.length; j += 4) {
         place(mesh, index, layer[j], layer[j+1], layer[j+2], layer[j+3], rootNormal);
         // Reuse the existing instance buffer for end distance and world normal XZ.
@@ -185,8 +190,8 @@ export function buildMeadow(scene, terrain, size, allowed, verge) {
     });
     mesh.computeBoundingSphere();
     mesh.boundingSphere.radius += .65;
-    const radius = Math.SQRT2 * (tier.span / 2 + .25);
-    tiles.push({ mesh, ends, radius, x: x + tier.span/2, z: z + tier.span/2 });
+    const radius = Math.SQRT2 * (span / 2 + .25);
+    target.push({ mesh, ends, radius, x: x + span/2, z: z + span/2 });
     scene.add(mesh);
   }
 
@@ -256,13 +261,98 @@ export function buildMeadow(scene, terrain, size, allowed, verge) {
     blooms.setColorAt(i, color);
   });
   scene.add(blooms);
+  if (!floor) return true;
+
+  // Independent seeds keep flowers, density and rotations stable on re-entry.
+  // Broad cover and detailed blades have separate residency distances.
+  const width = TILE/2;
+  const resident = new Map();
+  const coverRange = density === 4 ? 69 : 94;
+  function scatter(tx,tz,tier) {
+    seed = (Math.imul(tx,73856093) ^ Math.imul(tz,19349663) ^ tier.end) >>> 0;
+    const coarse = tier === cover;
+    const count = coarse ? 2 : density === 4 ? 2 : 5;
+    const layers = Array.from({length:count},()=>[]);
+    const petalsHere = [];
+    for (let i=0;i<width*width;i++) {
+      const x=tx+i%width, z=tz+Math.floor(i/width);
+      const bank = floor.bankDistance(x+.5,z+.5);
+      const crop=cropAt(x+.5,z+.5);
+      if (Math.abs(x+.5)<1.9 && z<=-340 && z>=-360) continue;
+      if ((Math.abs(x-360)<7 && Math.abs(z+174)<38) || pavedDistance(x+.5,z+.5)<3.86) continue;
+      if (bank<4.3 || crop===1 || (z< -320 && lakeDistance(x,z)<1) || trailDistance(x+.5,z+.5)<1.75) continue;
+      const v = meadowValue(Math.abs(x/size+.5)%1,Math.abs(z/size+.5)%1);
+      const scale = (.45+.8*v)*(crop ? .73 : 1);
+      for (let k=0;k<count;k++) {
+        if (k && rand()>.32+.68*v) continue;
+        const px=x+rand(), pz=z+rand();
+        const taper = THREE.MathUtils.smoothstep(trailDistance(px,pz),2.2,3.6);
+        if (taper<.15) continue;
+        layers[k].push(px,pz,scale*(.72+rand()*.5)*taper,rand());
+        if (!crop && !coarse && !k && taper===1 && rand()<.065) petalsHere.push([px,pz,scale*1.3,palette[Math.floor(rand()*3)]]);
+      }
+    }
+    const batch=[];
+    addTile(coarse ? simple : blade,tier,tx,tz,layers,batch,width,coarse ? coverRange : detail.end);
+    if (petalsHere.length) {
+      const mesh = new THREE.InstancedMesh(petals,petalMat,petalsHere.length);
+      mesh.name='Meadow_OuterFlowers';
+      mesh.receiveShadow=true;
+      petalsHere.forEach(([x,z,s,color],i)=>{
+        place(mesh,i,x,z,s,rand());
+        mesh.setColorAt(i,color);
+      });
+      scene.add(mesh);
+      batch.push({mesh,x:tx+width/2,z:tz+width/2,radius:width*.71,ends:[{end:detail.end,count:mesh.count}]});
+    }
+    return batch;
+  }
+
+  streamGrass = camera => {
+    const pending=[];
+    for (const tier of [detail,cover]) {
+      const range = tier===cover ? coverRange : detail.end;
+      const reach = range+width*.71+16;
+      const start = c=>Math.max(-EXTENT,Math.floor((c-reach)/width)*width);
+      for (let x=start(camera.x);x<Math.min(EXTENT,camera.x+reach);x+=width) {
+        for (let z=start(camera.z);z<Math.min(EXTENT,camera.z+reach);z+=width) {
+          const cx=x+width/2, cz=z+width/2;
+          if (Math.max(Math.abs(cx),Math.abs(cz))<extent) continue;
+          const distance=Math.hypot(cx-camera.x,cz-camera.z);
+          if (distance>reach) continue;
+          const key=(x+EXTENT)*1024+(z+EXTENT)+(tier===cover?1:0);
+          if (!resident.has(key)) pending.push({key,x,z,cx,cz,tier,range,distance});
+        }
+      }
+    }
+    pending.sort((a,b)=>a.distance-b.distance);
+    for (let i=0;i<Math.min(2,pending.length);i++) {
+      const item=pending[i];
+      item.batch=scatter(item.x,item.z,item.tier);
+      resident.set(item.key,item);
+    }
+    for (const [key,{batch,cx,cz,range}] of resident) {
+      if (Math.hypot(cx-camera.x,cz-camera.z)>range+width*.71+29) {
+        for (const {mesh} of batch) {
+          mesh.removeFromParent();
+          mesh.dispose(); // Geometry and materials are shared with the centre.
+        }
+        resident.delete(key);
+      } else updateTiles(batch,camera);
+    }
+  };
   return true;
 }
 
 export function updateMeadow(camera, car) {
   carXZ.set(car.x, car.z);
+  streamGrass?.(camera);
+  updateTiles(tiles,camera);
+}
+
+function updateTiles(batch,camera) {
   // Drop a layer only after its last instance has faded out.
-  for (const { mesh, ends, x, z, radius } of tiles) {
+  for (const { mesh, ends, x, z, radius } of batch) {
     const nearest = Math.hypot(camera.x - x, camera.z - z) - radius;
     let active = ends.length;
     while (active && nearest >= ends[active - 1].end) active--;

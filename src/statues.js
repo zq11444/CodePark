@@ -4,7 +4,7 @@ import { FontLoader } from '../vendor/FontLoader.js';
 import { TextGeometry } from '../vendor/TextGeometry.js';
 
 /* ============================================================
- * statues.js · 开屏 3D 圆润石雕
+ * statues.js · 开屏 3D 圆润木雕
  * ------------------------------------------------------------
  * 首选本地 helvetiker_bold 字体 + TextGeometry 生成经典圆润加粗无衬线立体字；
  * 字体缺失时回退到自绘矢量字形（真实斜线 + absellipse 圆弧），绝不出现像素台阶。
@@ -141,30 +141,33 @@ export function glyphHasInk(char) {
 }
 
 // 浅灰白花岗岩 / 混凝土颗粒质感：细噪点 + 稀疏矿物斑点
-function makeStoneTexture(renderer) {
+function makeTimberTexture(renderer) {
+  // One shared plank texture. Curved grain around knots and a dark seam
+  // between boards stay attached to the letters as they tumble.
   const size = 512;
   const cv = document.createElement('canvas');
   cv.width = cv.height = size;
   const ctx = cv.getContext('2d');
-  ctx.fillStyle = '#e6e3da';
-  ctx.fillRect(0, 0, size, size);
-
   const img = ctx.getImageData(0, 0, size, size);
-  const data = img.data;
-  const ch = (v) => Math.min(255, Math.max(0, v));
-  for (let i = 0; i < data.length; i += 4) {
-    const n = (Math.random() - 0.5) * 26;
-    data[i] = ch(data[i] + n);
-    data[i + 1] = ch(data[i + 1] + n);
-    data[i + 2] = ch(data[i + 2] + n);
+  for (let y = 0; y < size; y++) {
+    const row = Math.floor(y / 64);
+    for (let x = 0; x < size; x++) {
+      const dx = (x - 70 - (row * 139) % 358) * .41;
+      const dy = y % 64 - 31;
+      const r = Math.sqrt(dx*dx + dy*dy);
+      const grain = y + 2.1*Math.sin(x*.023+row) + 4*Math.sin(x*.009+row) +
+        9 * Math.exp(-r*r/370) * Math.sign(dy);
+      const streak = Math.sin(grain*.54) + .58*Math.sin(grain*1.32+x*.012);
+      const seam = y%64 < 2 ? .53 : y%64 < 4 ? 1.15 : 1;
+      const value = (1 + streak*.068 - (row%3)*.053 - (r<4 ? .38 : 0)) * seam;
+      const offset = 4 * (y*size+x);
+      img.data[offset] = 243*value;
+      img.data[offset+1] = 164*value;
+      img.data[offset+2] = 80*value;
+      img.data[offset+3] = 255;
+    }
   }
   ctx.putImageData(img, 0, 0);
-  for (let i = 0; i < 900; i++) {
-    ctx.fillStyle = `rgba(96,96,104,${(0.05 + Math.random() * 0.14).toFixed(3)})`;
-    ctx.beginPath();
-    ctx.arc(Math.random() * size, Math.random() * size, 0.6 + Math.random() * 1.8, 0, Math.PI * 2);
-    ctx.fill();
-  }
   const tex = new THREE.CanvasTexture(cv);
   tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
   if (renderer && renderer.capabilities) tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
@@ -204,6 +207,17 @@ function makeLetterGeometry(char, font) {
   const sXY = targetH / rawH;
   const sZ = targetD / rawD;
   geo.translate(-(bb.min.x + bb.max.x) / 2, -bb.min.y, -(bb.min.z + bb.max.z) / 2);
+  const { position, normal, uv } = geo.attributes;
+  const tint = new THREE.Color();
+  const colors = new Float32Array(position.count*3);
+  for (let i = 0; i < position.count; i++) {
+    const nz = Math.abs(normal.getZ(i));
+    tint.setHex(nz > .99 ? 0xffffff : nz > .12 ? 0xffdc98 : 0x96594a);
+    tint.toArray(colors, i*3);
+    uv.setXY(i, (position.getX(i)*sXY + position.getZ(i)*sZ) / 3.4,
+      (position.getY(i)*sXY + .035) / 2.52);
+  }
+  geo.setAttribute('color', new THREE.BufferAttribute(colors,3));
   return {
     geo,
     // w/h/d 是缩放后在场景里的真实尺寸，排版和碰撞盒都按它计算
@@ -214,8 +228,8 @@ function makeLetterGeometry(char, font) {
 
 function createLetters(ctx, font) {
   const chars = [...String(SITE_TITLE || '').toUpperCase()];
-  const stoneMat = new THREE.MeshStandardMaterial({
-    map: makeStoneTexture(ctx.renderer), color: 0xffffff, roughness: 0.9, metalness: 0
+  const woodMat = new THREE.MeshStandardMaterial({
+    map: makeTimberTexture(ctx.renderer), vertexColors: true, roughness: 0.9, metalness: 0
   });
 
   // 先生成所有几何体并按「缩放后的真实字宽」排版，保证字距均匀、站立时不互相紧贴
@@ -245,10 +259,10 @@ function createLetters(ctx, font) {
       content.position.z = -d / 2;
       const mesh = new THREE.Group();
       mesh.scale.set(sXY, sXY, sZ);
-      const stone = new THREE.Mesh(item.geo, stoneMat);
-      stone.castShadow = true;
-      stone.receiveShadow = true;
-      mesh.add(stone);
+      const letter = new THREE.Mesh(item.geo, woodMat);
+      letter.castShadow = true;
+      letter.receiveShadow = true;
+      mesh.add(letter);
       content.add(mesh);
       pivot.add(content);
       root.add(pivot);
@@ -347,7 +361,7 @@ export function knockDownLetter(o, dirX, dirZ, strength) {
   o.mesh.rotation.y = o.yaw;
 }
 
-// 石雕字母倒地动画 + 每帧真实包围盒刷新 + 接触阴影跟随淡出
+// 木雕字母倒地动画 + 每帧真实包围盒刷新 + 接触阴影跟随淡出
 export function updateFallenLetters(dt, obstacles) {
   const HALF_PI = Math.PI / 2;
   for (const o of obstacles) {

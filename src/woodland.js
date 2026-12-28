@@ -57,7 +57,7 @@ export function woodlandSites(trees, edge, heightAt, allowed, rand) {
   return { shrubs, ferns, mushrooms };
 }
 
-function shrubGeometry(coarse) {
+export function shrubGeometry(coarse) {
   const brush = cards();
   // A few overlapping lobes, with a dark centre and lighter outward tips.
   const count = coarse ? 9 : 16;
@@ -210,12 +210,16 @@ export function updateWoodland({x,z}) {
   }
 }
 
+export function addForestPlants(scene,ferns,mushrooms,coarse) {
+  batch(scene,'Ferns',fernGeometry(coarse),ferns,new THREE.Vector2(34,54));
+  batch(scene,'Mushrooms',mushroomGeometry(coarse),mushrooms,new THREE.Vector2(22,37));
+}
+
 export function buildWoodland(scene, trees, edge, heightAt, allowed, rand, coarse) {
   batches.length = 0;
   lastX = lastZ = Infinity;
   const {shrubs,ferns,mushrooms} = woodlandSites(trees,edge,heightAt,allowed,rand);
   batch(scene,'Shrubs',shrubGeometry(coarse),shrubs,new THREE.Vector2(65,92));
-  batch(scene,'Ferns',fernGeometry(coarse),ferns,new THREE.Vector2(34,54));
-  batch(scene,'Mushrooms',mushroomGeometry(coarse),mushrooms,new THREE.Vector2(22,37));
+  addForestPlants(scene,ferns,mushrooms,coarse);
   return shrubs.map(({x,z,scale})=>({ x,z,radius:1.48*scale,strength:.36 }));
 }

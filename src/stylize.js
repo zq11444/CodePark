@@ -346,6 +346,9 @@ uniform vec3  uHeadlightDir;
 uniform vec3  uHeadlightUp;
 uniform float uHeadlightStrength;
 uniform sampler2D uBeamHorizon;
+#ifdef CAMP_LANTERN
+  uniform vec3 uCampLantern;
+#endif
 uniform vec4  uLamps[ 12 ];
 
 // Resolve the low beam in the chassis frame. A wide horizontal fan and a
@@ -410,6 +413,29 @@ const FRAG_BODY = /* glsl */`
   #elif defined(DOUBLE_SIDED) && !defined(MEADOW)
     if ( ! gl_FrontFacing ) N = - N;
   #endif
+  #ifdef PAINTED_TIMBER
+    // Project pigment onto vertical boards, plaster and pitched tiles.
+    vec3 w=vStylWorldPos;
+    vec2 plane=abs(N.x)>abs(N.z)?w.zy:w.xy;
+    if(abs(N.y)>.69) plane=w.xz;
+    float pigment=texture2D(uCoverage,plane*vec2(.14,.22)).r;
+    float dry=texture2D(uCoverage,plane*vec2(.62,2.1)).r;
+    float value=dot(baseColor,vec3(.29,.58,.13));
+    baseColor=mix(baseColor,vec3(value),.14)*vec3(.99,.953,.866)+vec3(.044,.037,.024);
+    baseColor*=.849+.22*pigment+.067*dry;
+    float tiles=step(.45,N.y)*(1.-step(.96,N.y))*(1.-step(.45,value));
+    vec2 courses=vec2(plane.y*2.35,w.y*3.08);
+    float glaze=texture2D(uCoverage,(floor(courses)+.5)*.117).r;
+    baseColor*=mix(1.,.79+.46*glaze,tiles);
+    #ifdef COTTAGE_WALL
+      baseColor*=mix(vec3(.67,.74,.69),vec3(1.),smoothstep(10.95,12.5,w.y+pigment*.46));
+    #endif
+  #endif
+  #ifdef COTTAGE_GLASS
+    float sky=texture2D(uCoverage,vStylWorldPos.xy*.24+vStylWorldPos.zy*.14).r;
+    vec3 pane=mix(vec3(.055,.121,.153),vec3(.22,.367,.39),sky);
+    baseColor=mix(pane,baseColor,step(18.3,vStylWorldPos.y))*(.93-.66*uSkyWeights.z);
+  #endif
   #ifdef MOSS_ROCK
     // Static world-space washes. The ground contact stays cool while
     // upward facets collect broken islands of sunlit moss and lichen.
@@ -448,6 +474,37 @@ const FRAG_BODY = /* glsl */`
     #ifdef MEADOW_GROUND
       // Preserve baked contact occlusion separately from the grass texture.
       meadow *= clamp(.79 + diffuseColor.g * .74, .66, 1.12) * mix(.44, 1., vColor.g);
+      // Outer tiles encode trail coverage above 1 in red. The centre stays untouched.
+      float crop = smoothstep(1.,1.9,vColor.b);
+      vec3 wheat = mix(vec3(.32,.174,.035),vec3(.78,.54,.122),patchValue);
+      vec3 bloom = mix(vec3(.065,.19,.025),vec3(.37,.53,.076),patchValue);
+      meadow = mix(meadow,mix(wheat,bloom,smoothstep(2.1,2.9,vColor.b)),crop);
+      float trail = smoothstep(1.04, 1.96, vColor.r);
+      vec3 ochre = mix(vec3(.345,.201,.096),vec3(.68,.498,.277),patchValue);
+      float fibers=texture2D(uCoverage,p*.21).r;
+      float fleck=smoothstep(.61,.87,fibers);
+      ochre*=.94+.15*fleck;
+      meadow=mix(meadow,ochre*(.77+.46*diffuseColor.g),smoothstep(.04,.96,trail+(fibers-.5)*.35));
+      if (vColor.b<-.8) {
+        float d=vColor.b+6.;
+        float stroke=texture2D(uCoverage,p*.13).r;
+        float wear=texture2D(uCoverage,p*.52).r;
+        float edge=d+(stroke-.5)*.065;
+        float aa=clamp(fwidth(d),.025,.38);
+        vec3 tar=mix(vec3(.135,.157,.162),vec3(.257,.281,.249),.62*patchValue+.38*stroke);
+        tar*=.92+.15*wear;
+        float paint=1.-smoothstep(.065,.085+aa,abs(edge-2.88));
+        float junction=min(length(p-vec2(151.,-336.)),length(p-vec2(360.,-242.)));
+        float fade=smoothstep(.3,5.,junction)*(1.-smoothstep(2.,9.,p.y));
+        paint*=fade;
+        if(p.x<360.) paint*=smoothstep(2.,4.,abs(p.y+115.));
+        tar=mix(tar,vec3(.89,.81,.54),paint*(.49+.33*wear));
+        tar=mix(tar,vec3(.415,.335,.186)*(.76+.38*stroke),smoothstep(3.12,3.4,edge));
+        float vault=1.-smoothstep(36.,37.,abs(p.y+174.));
+        tar=mix(tar,vec3(.155,.166,.152),vault*smoothstep(3.18,3.46,d));
+        meadow=mix(meadow,tar,fade*(1.-smoothstep(3.52+vault,4.04+vault,edge)));
+        N=normalize(mix(N,normalize(vStylWorldNormal),.82*(1.-smoothstep(3.1,3.6,d))));
+      }
     #else
       meadow *= diffuseColor.g;
     #endif
@@ -485,6 +542,12 @@ const FRAG_BODY = /* glsl */`
     float lightBand = .64 * smoothstep(.02,.24,ndl) + .36 * smoothstep(.43,.67,ndl);
     baseColor = mix(baseColor, uPalette[2], .51 * (1.0 - lightBand));
     term = .74 + .26 * lightBand;
+  #endif
+  #ifdef CULTIVATED
+    vec2 cropXZ=vStylWorldPos.xz;
+    float breeze=texture2D(uCoverage,cropXZ*vec2(.029,.069)-uSkyTime*vec2(.042,.021)).r;
+    baseColor*=mix(vec3(.63,.65,.56),vec3(1.07,1.03,.93),smoothstep(.19,.73,breeze));
+    term = .57 + .35 * term;
   #endif
   #ifdef LEAF_BRUSH
     // Undo darkening from cutout mipmaps averaging transparent texels.
@@ -540,6 +603,21 @@ const FRAG_BODY = /* glsl */`
     float facing = max(0., dot(lampNormal, normalize(toLamp)));
     nightGlow += vec3(1., .72, .40) * (.6 * core + .4 * halo) * vert * sqrt(facing) * lamp.w * .68;
   }
+  #ifdef CAMP_LANTERN
+    // Local warm spill on the fabric, bedding and picnic blanket only.
+    vec3 toLantern = uCampLantern - vStylWorldPos;
+    float falloff = 1. - smoothstep(.15, 4.5, length(toLantern));
+    float facing = .36 + .64 * max(0., dot(lampNormal, normalize(toLantern)));
+    nightGlow += vec3(1., .51, .16) * facing * falloff * (.25*uSkyWeights.y + .79*uSkyWeights.z);
+  #endif
+  // Broken canopy shade on the Mosswood road follows the wind.
+  vec2 woodUV=(vStylWorldPos.xz-vec2(-355.,126.))/vec2(142.,180.);
+  float woodCover=1.-smoothstep(.51,1.10,length(woodUV));
+  if (woodCover>.0) {
+    vec2 p=vStylWorldPos.xz;
+    float patches=texture2D(uCoverage,p*.031+drift*.0007).r;
+    shaded*=mix(vec3(1.),vec3(.34,.58,.57),woodCover*(1.-.77*smoothstep(.48,.7,patches)));
+  }
   // Cool the cloud shadow before adding the artificial lights.
   shaded *= mix(vec3(1.),vec3(.74,.91,1.15),cover);
   #ifdef PAINT_RIVER
@@ -553,6 +631,16 @@ const FRAG_BODY = /* glsl */`
   #elif defined(MEADOW_GROUND)
     nightGlow *= .61;
   #endif
+  // Vault occlusion and warm pools from paired tunnel lights, independent
+  // of the moving sun shadow map. Keep headlight contrast after dark.
+  vec3 tube=vStylWorldPos-vec3(360.,11.,-174.);
+  if(abs(tube.x)<6. && abs(tube.z)<37. && tube.y<9.3) {
+    float shade=1.-smoothstep(23.,36.8,abs(tube.z));
+    float dz=mod(tube.z+6.,12.)-6.;
+    float pool=1.-smoothstep(.45,7.7,length(vec3(abs(tube.x)-4.35,(tube.y-3.3)*.82,dz)));
+    shaded*=mix(vec3(1.),vec3(.17,.235,.295),shade);
+    nightGlow+=vec3(1.,.58,.215)*pool*(.47+.21*uSkyWeights.z);
+  }
   // Compress the reflectance so dark asphalt stays readable while blades
   // and foliage retain their pigment under warm artificial light.
   shaded += nightGlow * (lampColor + .018) / (lampColor + .34);
@@ -604,6 +692,7 @@ export function stylizeMaterial(material, options = {}) {
 
   material.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, uniforms);
+    if (material.defines.CAMP_LANTERN) shader.uniforms.uCampLantern = { value: material.userData.lantern };
     if (material.defines.GARAGE_SIGHTLINE) shader.uniforms.uDriverFocus = { value: material.userData.driverFocus };
     if (useWind || material.defines.MEADOW_GROUND || material.defines.LEAF_BRUSH) Object.assign(shader.uniforms, windUniforms);
     if (usePaint) Object.assign(shader.uniforms, paintUniforms);

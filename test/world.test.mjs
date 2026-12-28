@@ -2,7 +2,6 @@
 import * as THREE from '../vendor/three.module.js';
 import { TIMELINE_NODES, SITE_TITLE } from '../src/projects.js';
 import { VEHICLES, getVehicleSpec, buildVehicle, collisionFromSpec } from '../src/vehicles.js';
-import { forestFloor } from '../src/forest-floor.js';
 import { baseTerrainHeight, createTerrainField } from '../src/terrain.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -279,7 +278,7 @@ const testFont = {
   'class TextGeometry extends THREE.ExtrudeGeometry { constructor(text, p) { p.depth = p.height !== undefined ? p.height : 50; super(p.font.generateShapes(text, p.size), p); } }\n' +
   `const SITE_TITLE = ${JSON.stringify(SITE_TITLE)};\n` +
   /export const VECTOR_GLYPHS = \{[\s\S]*?\n\};/.exec(statueSrc)[0].replace('export ', '') + '\n' +
-  ['strokeShape', 'ringShape', 'glyphShapes', 'glyphHasInk', 'makeStoneTexture',
+  ['strokeShape', 'ringShape', 'glyphShapes', 'glyphHasInk', 'makeTimberTexture',
     'makeLetterGeometry', 'createLetters', 'syncLetterCollision'].map(fnSrc).join('\n') + '\n' +
   'globalThis.__statueApi = { createLetters };'
 );
@@ -396,11 +395,10 @@ const riverBedHalfWidth = 2.45;
 const riverWaterHalfWidth = 5.2; // RIVER_VISUAL_HALF_WIDTH：水面视觉半宽
 const riverBedHighestWithJitter = -0.30 + 0.012; // buildRiverBed 的确定性 ±0.012m 抖动
 const riverLowestWater = 0.04 - (0.160 + 0.055 + 0.025);
-check('distant mountain cones become forest ridge, boundary forest, air-wall guard and animated low-poly river',
+check('streamed hills, groves and animated river share the outer surface',
   !/mountainGeo/.test(envSrc) && !/mountainCount = 26 \+ 20/.test(envSrc) &&
-  /buildForestHorizon/.test(envSrc) && /Horizon_ForestRidge/.test(envSrc) &&
-  /Horizon_Forest_/.test(envSrc) && /farRidgeHeight/.test(envSrc) &&
-  /const boundaryGreens/.test(envSrc) && /const boundaryAllowed =/.test(envSrc) &&
+  /buildForestHorizon/.test(envSrc) && /streamTerrain/.test(envSrc) &&
+  /Horizon_Forest_/.test(envSrc) && /trailDistance/.test(envSrc) &&
   /function buildRiver/.test(envSrc) && /River_LowPoly/.test(envSrc) &&
   /const meshSamples = riverPlan\.visualSamples/.test(envSrc) &&
   /function updateRiverWater/.test(envSrc) &&
@@ -417,7 +415,7 @@ check('distant mountain cones become forest ridge, boundary forest, air-wall gua
   /const trough = 1 - smoothstep\(-0\.68, -0\.12, heightNorm\)/.test(envSrc) &&
   /const RIVER_END_TAPER_LENGTH = 5\.0/.test(envSrc) &&
   /const RIVER_VISUAL_HALF_WIDTH = 5\.2/.test(envSrc) &&
-  /const RIVER_VISUAL_EXTENSION = 50/.test(envSrc) &&
+  /const RIVER_VISUAL_EXTENSION = WORLD_SIZE/.test(envSrc) &&
   /endTaper = smoothstep\(/.test(envSrc) &&
   /extensionRows = Math\.max\(1, Math\.ceil\(RIVER_VISUAL_EXTENSION \/ visualRowSpacing\)\)/.test(envSrc) &&
   /const visualSamples = \[\.\.\.leftExtension, \.\.\.visualCore, \.\.\.rightExtension\]/.test(envSrc) &&
@@ -428,44 +426,7 @@ check('distant mountain cones become forest ridge, boundary forest, air-wall gua
   riverBedHighestWithJitter < riverLowestWater &&
   /function buildRiverBed/.test(envSrc) && /mesh\.name = 'River_Bed'/.test(envSrc) &&
   /registerStaticPedestal\(samples\[i\]\.x, samples\[i\]\.z, RIVER_SPEC\.collisionRadius, 'river'\)/.test(envSrc));
-// The old flat end-bank strips are now part of the same surface as the forest.
-{
-  const grid = new THREE.PlaneGeometry(180,180,120,120);
-  grid.rotateX(-Math.PI/2);
-  const pos = grid.attributes.position;
-  for (let i=0; i<pos.count; i++) pos.setY(i, 2+Math.sin(pos.getX(i)*.12)+Math.cos(pos.getZ(i)*.1));
-  const floor = forestFloor(grid,180,[{x:-142,z:-78},{x:142,z:-78}],()=>4);
-  grid.computeVertexNormals();
-  const ridge = new THREE.BufferGeometry();
-  ridge.setAttribute('position', new THREE.Float32BufferAttribute(floor.positions, 3));
-  ridge.setIndex(floor.indices);
-  ridge.computeVertexNormals();
-  floor.joinNormals(ridge.attributes.normal);
-  let smooth = true;
-  let seams = 0, aligned = true, grounded = true;
-  const coord = (i,k) => floor.positions[3*i+k];
-  for (let i=0; i<floor.positions.length/3; i++) {
-    const x=coord(i,0), z=coord(i,2);
-    if (Math.max(Math.abs(x),Math.abs(z))!==90) continue;
-    seams++;
-    aligned &&= Math.abs(coord(i,1)-(2+Math.sin(x*.12)+Math.cos(z*.1)))<1e-5;
-    const index = ((z+90)/1.5)*121 + (x+90)/1.5;
-    const n = new THREE.Vector3().fromBufferAttribute(grid.attributes.normal,index);
-    smooth &&= n.y > 0 && Math.abs(n.length()-1)<1e-6 &&
-      n.equals(new THREE.Vector3().fromBufferAttribute(ridge.attributes.normal,i));
-  }
-  for (let k=0; k<floor.indices.length; k+=3) {
-    const [a,b,c] = floor.indices.slice(k,k+3);
-    const avg = j => (coord(a,j)+coord(b,j)+coord(c,j))/3;
-    grounded &&= Math.abs(floor.heightAt(avg(0),avg(2))-avg(1))<1e-5;
-  }
-  check('forest floor joins all four terrain edges at their exact vertices',seams===480 && aligned);
-  check('forest and meadow have matching surface normals along the rim',smooth);
-  check('tree root heights follow the triangles of the forest floor',grounded);
-  check('both river outlets have submerged beds and raised banks beyond the map',
-    [-135,-115,-97,97,115,135].every(x => floor.heightAt(x,-78)<-.2 &&
-      floor.heightAt(x,-72)>.28 && floor.heightAt(x,-84)>.28));
-}
+// Terrain joins, normals and river outlets are tested in streaming.test.mjs.
 check('tree crowns vary local rotation, offset and scale before batching',
   /crown\.position\.set\(/.test(envSrc) && /crown\.rotation\.y = Math\.random/.test(envSrc) &&
   /crown\.scale\.set\(/.test(envSrc));
@@ -516,7 +477,7 @@ globalThis.__nodes = TIMELINE_NODES;
 globalThis.__roadSamples = samples.map((p) => [p.x, p.z]);
 (0, eval)(
   'const TIMELINE_NODES = globalThis.__nodes;\n' +
-  'const LIMIT = 87.5;\n' +
+  'const GROUND_SIZE = 180;\n' +
   `const ROAD_CLEARANCE = ${roadClearance};\n` +
   'const PARKING_HALF_X = 5.2; const PARKING_HALF_Z = 4.6;\n' +
   'const ROUNDABOUT_RADIUS = 6.2;\n' +
@@ -561,11 +522,12 @@ check('trees/rocks/blocks all pass through the clearance filter',
   /if \(!canPlaceProp\(cx, cz, 2\.6\)\) return;/.test(envSrc) &&
   /if \(!canPlaceProp\(bx, bz, Math\.max\(w, d\) \/ 2\)\) return;/.test(envSrc));
 
-// ---------- 9. 石雕字母：浅灰白花岗岩色 ----------
-check('stone texture uses warm light granite #e6e3da',
-  /ctx\.fillStyle = '#e6e3da'/.test(statueSrc));
-check('stone speckles are neutral gray',
-  /rgba\(96,96,104/.test(statueSrc) && !/rgba\(58,64,72/.test(statueSrc));
+// ---------- 9. 木质立体字 ----------
+check('timber lettering uses vertex colours for carved edges',
+  letterObstacles.every(o => {
+    const mesh = o.mesh.getObjectByProperty('isMesh', true);
+    return mesh.material.vertexColors && mesh.geometry.attributes.color.count === mesh.geometry.attributes.position.count;
+  }));
 check('sculpture sits beside START roundabout, off the road',
   constNum('SCULPT_Z') < 0 && constNum('SCULPT_X') > 0);
 
@@ -921,7 +883,7 @@ const styleCss = readSource('style.css');
 check('branding is CODEPARK across title, HUD and achievement toast',
   /<title>CODEPARK · 3D 互动驾驶<\/title>/.test(indexHtml) &&
   /CODEPARK <em>TIMELINE<\/em>/.test(indexHtml) &&
-  /起点 CODEPARK 石雕已全部击倒/.test(mainSrc) &&
+  /起点 CODEPARK 木质招牌已全部击倒/.test(mainSrc) &&
   !/DRIVE LAND|DRIVELAND/.test(
     indexHtml + mainSrc + readSource('projects.js') + read('projects/demo.html') + read('tools/server.mjs')
   ));
@@ -951,7 +913,8 @@ check('sky dome repaint keeps P0 six-stop gradient and needs no geometry rebuild
   /skyDome = makeSkyDome\(scene, HORIZON\)/.test(envSrc));
 check('night mode drives per-pixel lighting, lamp uniforms and showcase glow',
   /vehicle\.headMat\.emissiveIntensity = 2\.4/.test(mainSrc) &&
-  /updateNightLighting\(\{[\s\S]{0,200}lamps: getStreetlightHeads\(\)\.map/.test(mainSrc) &&
+  /syncAreaLamps\(mood\)/.test(mainSrc) && /villageLights\.map/.test(mainSrc) &&
+  /getStreetlightHeads\(\)\.map/.test(mainSrc) && /updateNightLighting\(\{lamps\}\)/.test(mainSrc) &&
   /updateNightLights\(\);/.test(mainSrc) &&
   /setShowcaseNightGlow\(night\)/.test(mainSrc) &&
   /export function setShowcaseNightGlow\(on\)/.test(showSrc));
@@ -1154,7 +1117,7 @@ check('touch stick and brake/interact buttons auto-appear on coarse pointers',
 check('easter egg fires once when all sculpture letters fall, reset re-arms it',
   /letters\.every\(\(o\) => o\.isFallen\)/.test(mainSrc) &&
   /sculptureEggFired = true/.test(mainSrc) &&
-  /showAchievement\('雕塑粉碎者'/.test(mainSrc) &&
+  /showAchievement\('一字不留'/.test(mainSrc) &&
   /e\.code === 'KeyR' && !e\.repeat/.test(mainSrc) &&
   /sculptureEggFired = false/.test(mainSrc) &&
   /o\.homeX/.test(mainSrc) && /homeX: x, homeZ: z/.test(envSrc));

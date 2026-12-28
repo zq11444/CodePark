@@ -143,7 +143,12 @@ void main() {
       sky = mix(sky,vec3(1.08,1.23,1.36),uWeights.z*(1.-smoothstep(.019,.021,moon)));
     }
     float drift = uClock*.00068;
-    vec4 cloud = texture2D(uBelt,vec2(u+.026-drift,altitude*1.88));
+    // atan wraps at due south. Keep the mip derivatives local at the seam.
+    vec2 beltUV = vec2(u+.026-drift,altitude*1.88);
+    vec2 dx = dFdx(beltUV), dy = dFdy(beltUV);
+    dx.x -= round(dx.x);
+    dy.x -= round(dy.x);
+    vec4 cloud = textureGrad(uBelt,beltUV,dx,dy);
     float level = cloud.r / max(cloud.a,.01);
     vec3 shadow = palette(vec3(.26,.52,.85),vec3(.29,.127,.23),vec3(.021,.04,.102));
     vec3 body = palette(vec3(.885,.96,1.09),vec3(1.,.435,.236),vec3(.061,.109,.235));

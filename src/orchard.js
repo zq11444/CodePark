@@ -144,10 +144,12 @@ function distantCards(clusters) {
 const focus = new THREE.Vector3();
 export { focus as treeFocus };
 let updateEdge = null;
-export function updateTreeFocus(position) {
+let updateGroves = null;
+export function updateTreeFocus(position,camera) {
   focus.copy(position);
   focus.y += .85;
   updateEdge?.(position);
+  updateGroves?.(position,camera);
 }
 
 function treeMaterial(mat, band) {
@@ -221,7 +223,7 @@ function understory(scene, entries, floor, material) {
   }
   const shrubs = [];
   for (const tree of entries) {
-    if (Math.max(Math.abs(tree.x),Math.abs(tree.z)) > 112) continue;
+    if (random() > .62) continue;
     for (let j=0;j<3;j++) {
       const x=tree.x+random()*4-2, z=tree.z+random()*4-2;
       if (Math.max(Math.abs(x),Math.abs(z))<88.4 || floor.bankDistance(x,z)<5.1) continue;
@@ -241,6 +243,35 @@ function understory(scene, entries, floor, material) {
   });
   mesh.receiveShadow = true;
   scene.add(mesh);
+  return visibleInstances(mesh,shrubs,128);
+}
+
+// Retain one draw per species. Repack only near a cell change or turn,
+// leaving a generous margin on both sides of the camera frustum.
+function visibleInstances(mesh,list,radius) {
+  const source=mesh.instanceMatrix.array.slice();
+  const colors=mesh.instanceColor?.array.slice();
+  mesh.frustumCulled=false;
+  mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  mesh.instanceColor?.setUsage(THREE.DynamicDrawUsage);
+  return (eye,forward,angle) => {
+    let n=0;
+    for(let i=0;i<list.length;i++) {
+      const x=list[i].x-eye.x,z=list[i].z-eye.z;
+      const d2=x*x+z*z;
+      if(d2>radius*radius || (d2>1600 && x*forward.x+z*forward.z < angle*Math.sqrt(d2)-25)) continue;
+      mesh.instanceMatrix.array.set(source.subarray(i*16,i*16+16),n*16);
+      mesh.instanceColor.array.set(colors.subarray(i*3,i*3+3),n*3);
+      n++;
+    }
+    mesh.count=n;
+    if (!n) return;
+    for(const attr of [mesh.instanceMatrix,mesh.instanceColor]) {
+      attr.clearUpdateRanges();
+      attr.addUpdateRange(0,n*attr.itemSize);
+      attr.needsUpdate=true;
+    }
+  };
 }
 
 // Keep the authored roots and branches, but do not draw a second solid canopy
@@ -261,7 +292,7 @@ function woodGeometry(geometry) {
 }
 
 export function buildOrchardHorizon(scene, entries, floor) {
-  updateEdge = null;
+  updateEdge = updateGroves = null;
   if (!orchard) return false;
   const range = forestDetailRange(matchMedia('(pointer: coarse)').matches);
   const band = new THREE.Vector2(range.inner, range.outer);
@@ -294,6 +325,7 @@ export function buildOrchardHorizon(scene, entries, floor) {
     const leaves = new THREE.InstancedMesh(leafCards(geometry, true), brush, candidates.length);
     wood.name = 'Edge_Wood_' + i;
     leaves.name = 'Edge_Leaves_' + i;
+    wood.castShadow = true;
     wood.receiveShadow = leaves.receiveShadow = true;
     wood.frustumCulled = leaves.frustumCulled = false;
     wood.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -302,20 +334,38 @@ export function buildOrchardHorizon(scene, entries, floor) {
       .setUsage(THREE.DynamicDrawUsage);
     wood.count = leaves.count = 0;
     scene.add(mesh, wood, leaves);
-    return {candidates, wood, leaves};
+    return {candidates, wood, leaves, stream:visibleInstances(mesh,list,295)};
   });
-  understory(scene, entries, floor, base);
+  const shrubs=understory(scene, entries, floor, base);
+  const gaze=new THREE.Vector3(), previous=new THREE.Vector3(), last=new THREE.Vector3(Infinity,0,0);
+  let angle;
+  updateGroves=(position,camera)=>{
+    if(!camera) return;
+    const eye=camera.position;
+    camera.getWorldDirection(gaze);
+    gaze.y=0;
+    gaze.normalize();
+    const width=Math.cos(Math.atan(camera.aspect*Math.tan(camera.fov*Math.PI/360))+.44);
+    if (eye.distanceToSquared(last)<64 && gaze.dot(previous)>.986 && Math.abs(angle-width)<.04) return;
+    previous.copy(gaze);
+    last.copy(eye);
+    angle=width;
+    for (const group of groups) group.stream(eye,gaze,angle);
+    shrubs(eye,gaze,angle);
+  };
 
-  updateEdge = detailUpdater(groups, range, ({candidates, wood, leaves}) => {
+  updateEdge = detailUpdater(groups, range, ({wood, leaves},active) => {
     let count = 0;
-    for (const tree of candidates) {
-      if (!tree.active) continue;
+    for (const tree of active) {
       wood.setMatrixAt(count, tree.matrix);
       leaves.setColorAt(count++, tree.tint);
     }
     wood.count = leaves.count = count;
-    wood.instanceMatrix.needsUpdate = true;
-    leaves.instanceColor.needsUpdate = true;
+    if (count) for (const attr of [wood.instanceMatrix, leaves.instanceColor]) {
+      attr.clearUpdateRanges();
+      attr.addUpdateRange(0,count*attr.itemSize);
+      attr.needsUpdate = true;
+    }
   });
   updateEdge(focus);
   return true;
