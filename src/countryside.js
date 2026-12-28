@@ -6,6 +6,8 @@ import { skyWeights, skyClock, stylizeMaterial } from './stylize.js';
 import { paintRiver } from './river.js';
 import { SIGNS, LAKE, lakeRadius, cropAt, VILLAGE } from './regions.js';
 import { trailDistance } from './forest-floor.js';
+import { addVillageProps } from './village-props.js';
+import { createVillagePlan } from './village-layout.js';
 
 const tau=Math.PI*2;
 export async function loadHamlet() {
@@ -46,18 +48,25 @@ function instances(parent,name,geometry,material,items,shadow=true) {
 
 // Layered cutouts use the same brush and light response as the tree crowns.
 // Keep the planting deterministic without changing the existing lot sequence.
-function garden(parent,coarse) {
+function garden(parent,coarse,driver) {
   const shrubs=[],flowers=[];
   const material=new THREE.MeshStandardMaterial({vertexColors:true,map:brushMap(false),alphaTest:.47});
   material.defines.LEAF_BRUSH=1;
+  if(driver) {
+    // Village-only camera cutaway; the lake-bank garden passes no driver.
+    stylizeMaterial(material);
+    material.customProgramCacheKey=()=>'village-garden-fade-v1';
+    material.defines.GARAGE_SIGHTLINE=1;
+    material.userData.driverFocus=driver;
+  }
   return {
-    grow(x,y,z,r,seed,bloom=false) {
+    grow(x,y,z,r,seed,bloom=false,h=1) {
       const angle=seed*2.39996;
-      shrubs.push([x,y-r*.11,z,angle,r,r,r,seed%3?0xc4dbbd:0xffecb7]);
+      shrubs.push([x,y-r*.11*h,z,angle,r,r*h,r,seed%3?0xc4dbbd:0xffecb7]);
       if(!bloom) return;
       for(let j=0;j<5;j++) {
         const u=angle+j*2.4,s=r*(.21+.07*Math.cos(3*u));
-        flowers.push([x+r*.52*Math.sin(u),y+r*(.71+.15*Math.sin(u*4)),z+r*.53*Math.cos(u),
+        flowers.push([x+r*.52*Math.sin(u),y+r*(.71+.15*Math.sin(u*4))*h,z+r*.53*Math.cos(u),
           u,s,s,s,[0xffad96,0xffe9c5,0xbac2ff,0xff9aa2][Math.abs(seed)%4]]);
       }
     },
@@ -117,13 +126,55 @@ function finishHamletMaterial(material, panes) {
   };
 }
 
-function village(ctx,random,coarse) {
+// One vertex-coloured mesh for post, brackets, four slim lantern mullions and
+// the two-tier pagoda cap. Only the glass lens is a second instanced batch.
+function lampFrameGeometry() {
+  const pos=[],norm=[],col=[],color=new THREE.Color();
+  const m=new THREE.Matrix4(),q=new THREE.Quaternion();
+  const add=(geometry,x,y,z,tint,ry=0,rz=0)=>{
+    const g=geometry.index?geometry.toNonIndexed():geometry.clone();
+    q.setFromEuler(new THREE.Euler(0,ry,rz));
+    m.compose(new THREE.Vector3(x,y,z),q,new THREE.Vector3(1,1,1));
+    g.applyMatrix4(m);
+    const p=g.attributes.position,no=g.attributes.normal;
+    color.set(tint);
+    for(let i=0;i<p.count;i++) {
+      pos.push(p.getX(i),p.getY(i),p.getZ(i));
+      norm.push(no.getX(i),no.getY(i),no.getZ(i));
+      col.push(color.r,color.g,color.b);
+    }
+    g.dispose();
+  };
+  const iron=0x2f4742, timber=0x5c3b2b, cap=0x355b52, brass=0xb8863e;
+  add(new THREE.CylinderGeometry(.15,.22,.24,8),0,.12,0,timber);
+  add(new THREE.CylinderGeometry(.055,.085,2.58,8),0,1.47,0,timber);
+  add(new THREE.BoxGeometry(.62,.065,.075),0,2.76,0,iron);
+  add(new THREE.BoxGeometry(.09,.32,.065),-.22,2.62,0,iron,0,.55);
+  add(new THREE.BoxGeometry(.09,.32,.065),.22,2.62,0,iron,0,-.55);
+  add(new THREE.BoxGeometry(.46,.06,.46),0,2.8,0,iron);
+  for(const x of [-.185,.185]) for(const z of [-.185,.185]) {
+    add(new THREE.BoxGeometry(.034,.5,.034),x,3.06,z,iron);
+  }
+  add(new THREE.BoxGeometry(.5,.055,.5),0,3.33,0,cap);
+  add(new THREE.ConeGeometry(.43,.24,4),0,3.46,0,cap,Math.PI/4);
+  add(new THREE.ConeGeometry(.25,.15,4),0,3.61,0,cap,Math.PI/4);
+  add(new THREE.SphereGeometry(.055,6,4),0,3.71,0,brass);
+  const out=new THREE.BufferGeometry();
+  out.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));
+  out.setAttribute('normal',new THREE.Float32BufferAttribute(norm,3));
+  out.setAttribute('color',new THREE.Float32BufferAttribute(col,3));
+  out.computeBoundingSphere();
+  return out;
+}
+
+export function village(ctx,random,coarse) {
   const {scene,hamlet,registerStaticBox,registerStaticPedestal}=ctx;
   const town=new THREE.Group();
   town.name='Sundial_Village';
   scene.add(town);
   const walls=new THREE.MeshStandardMaterial({vertexColors:true,flatShading:true});
-  const yard=garden(town,coarse);
+  const driver=new THREE.Vector4();
+  const yard=garden(town,coarse,driver);
   walls.defines.PAINTED_TIMBER=1;
   walls.defines.COTTAGE_WALL=1;
   const glass=new THREE.MeshStandardMaterial({vertexColors:true,emissive:0xffac54});
@@ -131,60 +182,49 @@ function village(ctx,random,coarse) {
   wood.defines.PAINTED_TIMBER=1;
   finishHamletMaterial(walls,false);
   finishHamletMaterial(glass,true);
-  const driver=new THREE.Vector4();
-  for (const material of [walls,glass,wood]) {
+  const frameMaterial=new THREE.MeshStandardMaterial({vertexColors:true,roughness:.86,metalness:.05});
+  const lanterns=new THREE.MeshStandardMaterial({color:0xffe0a6,emissive:0xffab48,roughness:.6});
+  for (const material of [walls,glass,wood,frameMaterial,lanterns]) {
+    stylizeMaterial(material);
     material.defines.GARAGE_SIGHTLINE=1;
     material.userData.driverFocus=driver;
   }
+
+  const plan=createVillagePlan(random);
+  const {cx,cz,y}=plan;
   const lots={Bakery:[],Inn:[],Lodge:[],Belfry:[]};
-  const beams=[],lamps=[];
-  const {x:cx,z:cz,level:y}=VILLAGE;
-  const box=(x,h,z,w,b,d,tint)=>beams.push([x,y+h,z,0,w,b,d,tint]);
-  for (const side of [-1,1]) for (let i=-4;i<=4;i++) {
-    if (!i && side<0) continue;
-    const x=cx+13*i,z=cz+side*(10+2*random());
-    const name=!i?'Belfry':['Bakery','Lodge','Inn','Lodge','Bakery'][(i+5+side)%5];
-    const s=!i?1:.88+random()*.19;
-    lots[name].push([x,y,z,side>0?Math.PI:0,s,s,s,[0xfff6ea,0xffe4c8,0xf2f8f3,0xfff7dd][(i+5+side)%4]]);
-    const w=!i?2.24:3.54*s, d=!i?2.24:3.35*s;
-    registerStaticBox(x-w,z-d,x+w,z+d,'hamlet');
-    if (!i) {
-      for(const dir of [-1,1]) {
-        yard.grow(x+dir*3.86,y,z+1,3.1,dir+2);
-        yard.grow(x+dir*2.93,y,z-1.92,1.36,dir+4,true);
-      }
-      continue;
-    }
-    // Rambling roses climb alternate corners and trail under the gables.
-    const edge=i%2?1:-1;
-    const seed=12+i+side*5;
-    for(let j=0;j<(name==='Lodge'?5:8);j++) {
-      const u=edge*(3.39-.19*Math.sin(j*1.4)-Math.max(0,j-4)*.24);
-      yard.grow(x+u*s,y+j*.51*s,z-side*3.06*s,(.85+.18*Math.sin(seed+j))*s,seed+j,j%3===1);
-    }
-    for(let j=0;j<4;j++) {
-      const size=.8+.39*Math.cos(seed+j*3.1);
-      yard.grow(x+edge*(4.3+.31*j),y,z+side*(j-1.7),size+1.1,seed+j);
-    }
-    for(const dir of [-1,1]) {
-      const xf=x+dir*4.22;
-      for (let j=-2;j<=2;j++) {
-        const h=1.04+.07*Math.cos(j*2.6+i);
-        box(xf+j*.63,h*.5,cz+side*5.5,.32,h,.12,0xe2d4ac);
-        if(j%2===0) yard.grow(xf+j*.59,y,cz+side*5.94,.85+.36*Math.sin(i*4+j+dir),seed+j,true);
-      }
-      for (const h of [.33,.82]) box(xf,h,cz+side*5.5,3.2,.14,.17,0xc38a52);
-      registerStaticBox(xf-1.58,cz+side*5.5-.1,xf+1.58,cz+side*5.5+.1,'pickets');
-    }
-    if (i%2) {
-      const lx=x+side*2.2,lz=cz+side*4.45;
-      box(lx,1.59,lz,.14,3.24,.14,0x59372b);
-      for (const h of [3.2,3.87]) box(lx,h,lz,.56,.13,.56,0x274643);
-      lamps.push([lx,y+3.52,lz,0,.41,.61,.41,0xffce78]);
-      registerStaticPedestal(lx,lz,.12,'villageLamp');
-      ctx.villageLights?.push({x:lx,y:y+3.52,z:lz,w:0});
-    }
+  const beams=[],lampItems=[];
+  const box=(x,h,z,w,b,d,tint,yaw=0)=>beams.push([x,y+h,z,yaw,w,b,d,tint]);
+  for (const lot of plan.lots) {
+    const {x,z,scale:s,name,side,i,yaw}=lot;
+    lots[name].push([x,y,z,yaw,s,s,s,[0xfff6ea,0xffe4c8,0xf2f8f3,0xfff7dd][(i+5+side)%4]]);
   }
+  const postKeys=new Set();
+  for (const f of plan.fences) {
+    const alongX=f.axis==='x', count=Math.max(2,Math.floor(f.length/.62));
+    for (let k=0;k<=count;k++) {
+      const t=k/count-.5, offset=t*f.length;
+      const px=f.x+(alongX?offset:0), pz=f.z+(alongX?0:offset);
+      const key=`${px.toFixed(3)},${pz.toFixed(3)}`;
+      if(postKeys.has(key)) continue; // one shared post at a fence corner
+      postKeys.add(key);
+      const h=1.01+.055*Math.cos(k*2.7+f.x);
+      box(px,h*.5,pz,alongX?.29:.12,h,alongX?.12:.29,k%4?0xe5d7b2:0xd7c59c);
+    }
+    for (const h of [.33,.82]) box(f.x,h,f.z,alongX?f.length:.13,.12,alongX?.13:f.length,0xbe8854);
+  }
+  for (const [x,z,w,d,yaw] of plan.stones) box(x,.035,z,w,.07,d,0xb9b19e,yaw);
+
+  for (const plant of plan.plants) yard.grow(plant.x,y,plant.z,plant.r,plant.seed,plant.bloom,plant.h||1);
+  for (const vine of plan.vines) yard.grow(vine.x,vine.y,vine.z,vine.r,vine.seed,vine.bloom);
+
+  for (const lamp of plan.lamps) {
+    lampItems.push([lamp.x,y,lamp.z,lamp.yaw,lamp.scale,lamp.scale,lamp.scale,0xffffff]);
+    ctx.villageLights?.push({x:lamp.x,y:y+3.06*lamp.scale,z:lamp.z,w:0});
+  }
+  for (const c of plan.colliders) registerStaticBox(c.minX,c.minZ,c.maxX,c.maxZ,c.kind);
+  for (const p of plan.pedestals) registerStaticPedestal(p.x,p.z,p.radius,p.kind);
+
   const roofs=[];
   for (const [name,items] of Object.entries(lots)) {
     if(hamlet) {
@@ -200,8 +240,26 @@ function village(ctx,random,coarse) {
   }
   instances(town,'Pickets',new THREE.BoxGeometry(),wood,beams);
   yard.finish();
-  const lanterns=new THREE.MeshStandardMaterial({emissive:0xffab48});
-  instances(town,'VillageLanterns',new THREE.BoxGeometry(),lanterns,lamps,false);
+  instances(town,'VillageLampFrames',lampFrameGeometry(),frameMaterial,lampItems,false);
+  instances(town,'VillageLanterns',new THREE.BoxGeometry(.31,.44,.31),lanterns,
+    lampItems.map(([x,,z,yaw,w])=>[x,y+3.06*w,z,yaw,w,w,w,0xffffff]),false);
+
+  const props=plan.props.map(({kind,x,y,z,yaw,seed})=>({kind,x,y,z,yaw,seed}));
+  addVillageProps(town,props,driver);
+
+  // Limit cutaway to camera->car sightlines on town batches only (including
+  // VillageProps); garage/garage-model batches keep the original GARAGE rule.
+  const sightlineMaterials=new Set();
+  town.traverse(object=>{
+    const materials=Array.isArray(object.material)?object.material:[object.material];
+    for(const material of materials) {
+      if(!material?.defines?.GARAGE_SIGHTLINE || sightlineMaterials.has(material)) continue;
+      material.defines.VILLAGE_SIGHTLINE=1;
+      material.userData.driverFocus=driver;
+      sightlineMaterials.add(material);
+    }
+  });
+
   // Switch whole batches beyond the last lot. Keep the original lit panes
   // and clock at every distance. Hysteresis prevents oscillation at the seam.
   let distant=false;
@@ -217,7 +275,8 @@ function village(ctx,random,coarse) {
         block.computeBoundingSphere();
       }
     }
-    glass.emissiveIntensity=.012+.55*skyWeights.y+1.82*skyWeights.z;
+    const glow=.012+.55*skyWeights.y+1.82*skyWeights.z;
+    glass.emissiveIntensity=glow;
     lanterns.emissiveIntensity=(.017+.39*skyWeights.y+1.16*skyWeights.z)*1.6;
   };
 }

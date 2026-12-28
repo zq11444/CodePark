@@ -1,3 +1,4 @@
+import { registerHooks } from 'node:module';
 import { detailUpdater, forestDetailRange } from '../src/forest-detail.js';
 import { PLAY_LIMIT } from '../src/terrain.js';
 import assert from 'node:assert/strict';
@@ -38,6 +39,42 @@ test('orchard exports rooted tree variants with matching distant crowns', () => 
   }
 });
 
+test('distant orchard uses closed 3D lobes and a trunk with depth, without billboard attributes',async()=>{
+  const hook=registerHooks({
+    resolve(id,context,next) {
+      return id==='three'
+        ? {url:new URL('../vendor/three.module.js',import.meta.url).href,shortCircuit:true}
+        : next(id,context);
+    }
+  });
+  try {
+    const {groveGeometry}=await import('../src/orchard.js');
+    for(const node of gltf.nodes) {
+      const lobes=JSON.parse(node.extras.clusters);
+      const geo=groveGeometry(lobes);
+      const {position,normal,color,brushOffset}=geo.attributes;
+      assert.equal(brushOffset,undefined);
+      assert.equal(position.count,normal.count);
+      assert.equal(position.count,color.count);
+      const edges=new Map();
+      for(let i=0;i<lobes.length*60;i+=3) {
+        for(let j=0;j<3;j++) {
+          const a=geo.index.getX(i+j),b=geo.index.getX(i+(j+1)%3);
+          const key=Math.min(a,b)+','+Math.max(a,b);
+          edges.set(key,(edges.get(key)||0)+1);
+        }
+      }
+      for(const count of edges.values()) assert.equal(count,2);
+      const trunk=position.count-12;
+      assert.ok(position.getY(trunk)<0);
+      assert.ok(position.getZ(trunk+2)>0 && position.getZ(trunk+8)<0);
+      geo.dispose();
+    }
+  } finally {
+    hook.deregister();
+  }
+});
+
 for (const coarse of [false, true]) {
   test(`forest detail streams outside the visible blend on ${coarse ? 'touch' : 'desktop'}`, () => {
     const range = forestDetailRange(coarse);
@@ -48,7 +85,8 @@ for (const coarse of [false, true]) {
     let distance;
     const update = detailUpdater([{candidates: [tree]}], range, () => changes.push(distance));
     // Traverse both directions, including sub-stride motion at the old threshold.
-    const approach = Array.from({length: 201}, (_,i) => 24-i*.1);
+    assert.ok(range.inner>=32 && range.outer>=49);
+    const approach = Array.from({length: (range.outer+2)*10+1}, (_,i) => range.outer+6-i*.1);
     for (distance of [...approach, ...approach.reverse()]) {
       update({x: tree.x-distance, z: 0});
       if (distance <= range.outer) assert.ok(tree.active);
