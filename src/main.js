@@ -1,10 +1,13 @@
+import { loadHamlet } from './countryside.js';
+import { obstacleIndex } from './world.js';
 import { loadBlogSign } from './blog-sign.js';
 import { loadLantern } from './lantern.js';
+import { loadDecor, placeDecor } from './decor.js';
 import { createBeamShadows } from './headlight-shadows.js';
 import * as THREE from 'three';
 import { TIMELINE_NODES } from './projects.js';
 import {
-  GROUND_SIZE, LIMIT, buildEnvironment, makeContactShadow, makeStaticContactShadow,
+  updateWorld, LIMIT, buildEnvironment, makeContactShadow, makeStaticContactShadow,
   makeCarContactShadow, makeWheelContactShadows, updateTrees, syncObstacleInstances,
   isInParkingZone, applySkyMood, streetlightLens, setStreetlightMood, getStreetlightHeads,
   getTerrainHeightAt, getGroundHeight, getRoadInfoAt, isOnTurnaround
@@ -21,7 +24,8 @@ import {
 } from './showcase.js';
 import { VEHICLES, getVehicleSpec, buildVehicle, preloadVehicles, collisionFromSpec, getWeightTransferRoll } from './vehicles.js';
 import {
-  stylizeScene, updateStylize, setStylizeMood, MOODS, updateNightLighting, changeAtmosphere, updateAtmosphere
+  stylizeScene, updateStylize, setStylizeMood, MOODS, updateNightLighting, changeAtmosphere, updateAtmosphere,
+  skyClock, skyWeights
 } from './stylize.js';
 import { createPostProcessor, ENABLE_POSTPROCESS } from './postprocess.js';
 import { audio } from './audio.js';
@@ -163,18 +167,22 @@ if (ENABLE_POSTPROCESS) {
 // ------------------------------------------------------------
 let garage;
 let updateWildlife;
+let updateDecor;
+const villageLights=[];
+let villageActive=false;
 {
   const assetsReady = Promise.all([
     loadRoadModel(), loadGarageModel(), loadBlogSign(), loadLantern(),
-    preloadMeadow(), preloadOrchard(), loadVehicleAssets()
+    loadDecor(), loadHamlet(), preloadMeadow(), preloadOrchard(), loadVehicleAssets()
   ]);
   await preloadEnvironmentKit();
-  const [roadModel, garageModel, blogSign, lantern] = await assetsReady;
+  const [roadModel, garageModel, blogSign, lantern, decor, hamlet] = await assetsReady;
   const worldCtx = {
-    scene, renderer, obstacles, trees, lampPosts, roadModel, garageModel, blogSign, lantern,
+    scene, renderer, obstacles, trees, lampPosts, roadModel, garageModel, blogSign, lantern, decor, hamlet, villageLights,
     registerStaticPedestal, registerStaticBox, makeContactShadow, makeStaticContactShadow, syncObstacleBox
   };
   updateWildlife = buildEnvironment(worldCtx);
+  updateDecor = placeDecor(worldCtx, getGroundHeight, skyClock, skyWeights);
   buildSiteTitleSculpture(worldCtx);
   buildShowcases(worldCtx);
   garage = buildGarage(worldCtx);
@@ -232,6 +240,12 @@ function verifyWheelGroundContact() {
     if (Math.abs(lowest) > 1e-6) {
       console.warn(`[${vehicleId}] wheel lowest point y=${lowest.toFixed(4)}, expected 0.00`);
     }
+  }
+  if (Math.abs(car.position.x-360)<5.4 && Math.abs(car.position.z+174)<60) {
+    const weight=THREE.MathUtils.smoothstep(56-Math.abs(drivePos.z+174),0,18);
+    drivePos.x += (clamp(drivePos.x,357,363)-drivePos.x)*weight;
+    drivePos.y += (Math.min(drivePos.y,15.55)-drivePos.y)*weight;
+    driveLook.y -= weight*1.12;
   }
 }
 verifyWheelGroundContact();
@@ -302,7 +316,7 @@ let CAR_CIRCLE_OFFSET = Math.sqrt(CAR_RADIUS * CAR_RADIUS - CAR_HALF_WIDTH * CAR
 const COLLISION_ITERATIONS = 5;    // 每帧 5 次完整分离：站立 vs 倒地、倒地 vs 倒地全部覆盖
 const DRIVE_SUBSTEPS = 2;
 const BLOCK_DAMPING = 0.9;
-const BLOCK_LIMIT = GROUND_SIZE / 2 - 0.4;
+const BLOCK_LIMIT = LIMIT;
 const MAX_BLOCK_SPEED = 14;
 const RESTITUTION = 0.05;
 const TREE_SPEED_SCALE = 0.3;
@@ -453,7 +467,10 @@ const headWorldL = new THREE.Vector3();
 const headWorldR = new THREE.Vector3();
 const headDirWorld = new THREE.Vector3();
 const headUpWorld = new THREE.Vector3();
-const beamShadows = createBeamShadows(THREE, getGroundHeight, trees, lampPosts, obstacles);
+const garageModelRoot = scene.getObjectByName('CodePark_Garage');
+const nearbyTrees = obstacleIndex(trees);
+const nearbyBoxes = obstacleIndex(staticBoxes);
+const beamShadows = createBeamShadows(THREE, getGroundHeight, trees, lampPosts, obstacles, obstacleIndex(trees,36));
 function applyMood(mood) {
   if (!MOODS[mood]) return;
   const immediate = currentMood === mood || reduceMotionQuery?.matches;
@@ -463,11 +480,7 @@ function applyMood(mood) {
   changeAtmosphere(ctx, () => {
     setStylizeMood(mood, ctx);
     setStreetlightMood(mood);
-    updateNightLighting({
-      lamps: getStreetlightHeads().map(p => ({
-        x: p.x, y: p.y, z: p.z, w: MOODS[mood].lamp
-      })).concat((garage?.lights ?? []).map(p => ({ ...p, w: MOODS[mood].lamp * .65 })))
-    });
+    syncAreaLamps(mood);
   }, immediate);
   const night = mood === 'night';
   setShowcaseNightGlow(night);
@@ -496,7 +509,19 @@ function applyVehicleLights() {
 
 // 每帧从当前车辆两颗车头灯 Mesh 读取真实世界坐标；换车 / 避震俯仰后 100% 对齐。
 // getWorldPosition 内部会刷新祖先矩阵，因此不依赖调用方先把 car 矩阵刷完。
+// The village and the start are beyond each other's fog horizon.
+function syncAreaLamps(mood) {
+  const power=MOODS[mood].lamp;
+  const lamps=villageActive ? villageLights.map(p=>({...p,w:power*.88})) :
+    getStreetlightHeads().map(p=>({...p,w:power})).concat((garage?.lights ?? []).map(p=>({...p,w:power*.65})));
+  updateNightLighting({lamps});
+}
+
 function updateNightLights() {
+  if (villageActive !== (car.position.z>205)) {
+    villageActive=car.position.z>205;
+    syncAreaLamps(currentMood);
+  }
   if (!vehicle || !vehicle.headlights || vehicle.headlights.length < 2) return;
   vehicle.headlights[0].getWorldPosition(headWorldL);
   vehicle.headlights[1].getWorldPosition(headWorldR);
@@ -624,7 +649,7 @@ function getCarCircleCenters() {
 }
 
 function resolveCarTrees() {
-  for (const t of trees) {
+  for (const t of nearbyTrees(car.position.x,car.position.z)) {
     for (const center of getCarCircleCenters()) {
       const hit = circleCirclePenetration(center.x, center.z, CAR_RADIUS, t.x, t.z, t.radius);
       if (!hit) continue;
@@ -652,7 +677,7 @@ function resolveCarTrees() {
 
 function resolveBlockTrees() {
   for (const o of obstacles) {
-    for (const t of trees) {
+    for (const t of nearbyTrees(o.x,o.z)) {
       const hit = circleBoxPenetration(t.x, t.z, t.radius, o.box);
       if (!hit) continue;
       moveObstacle(o, -hit.nx * hit.overlap, -hit.nz * hit.overlap);
@@ -682,7 +707,7 @@ function resolveBlockTrees() {
 
 // 静态 AABB（整块展板）：小车双圆逐一投影，展板永远不动，撞击按树撞同款结算
 function resolveCarStaticBoxes() {
-  for (const b of staticBoxes) {
+  for (const b of nearbyBoxes(car.position.x,car.position.z)) {
     for (const center of getCarCircleCenters()) {
       const hit = circleBoxPenetration(center.x, center.z, CAR_RADIUS, b.box);
       if (!hit) continue;
@@ -702,7 +727,7 @@ function resolveCarStaticBoxes() {
 // 静态 AABB vs 动态障碍：沿最小穿透轴推出去，反射速度并带一点摇晃
 function resolveBlockStaticBoxes() {
   for (const o of obstacles) {
-    for (const b of staticBoxes) {
+    for (const b of nearbyBoxes(o.x,o.z)) {
       const bcx = (b.minX + b.maxX) / 2;
       const bcz = (b.minZ + b.maxZ) / 2;
       const overlapX = (o.w + b.maxX - b.minX) / 2 - Math.abs(o.x - bcx);
@@ -997,6 +1022,16 @@ function updateCamera(dt) {
     tmpDrivePos.sub(car.position).applyAxisAngle(Y_AXIS, lag).add(car.position);
   }
   const driveLook = tmpDriveLook.copy(car.position).add(new THREE.Vector3(0, ACTIVE_CAMERA_PRESET.lookHeight, 0));
+  // A downhill chase can put the 16.5 m boom inside the previous hill.
+  // Lift the driving camera before damping, leaving showcase views alone.
+  if (Math.max(Math.abs(drivePos.x),Math.abs(drivePos.z)) > 80) {
+    for (const t of [.5,.75,1]) {
+      const x = car.position.x + (drivePos.x-car.position.x)*t;
+      const z = car.position.z + (drivePos.z-car.position.z)*t;
+      const clearance = getGroundHeight(x,z) + 2.9;
+      drivePos.y = Math.max(drivePos.y,driveLook.y+(clearance-driveLook.y)/t);
+    }
+  }
   const want = showcaseNode ? 1 : 0;
   const reduceMotion = !!(reduceMotionQuery && reduceMotionQuery.matches);
   const prevBlend = showcaseBlend;
@@ -1893,7 +1928,7 @@ function checkSculptureEgg() {
   const letters = obstacles.filter((o) => o.isLetter);
   if (letters.length === 0 || !letters.every((o) => o.isFallen)) return;
   sculptureEggFired = true;
-  showAchievement('雕塑粉碎者', '起点 CODEPARK 石雕已全部击倒！');
+  showAchievement('一字不留', '起点 CODEPARK 木质招牌已全部击倒！');
 }
 
 function updateAchievement(dt) {
@@ -1919,6 +1954,10 @@ function resetWorld() {
   car.position.set(0, getTerrainHeightAt(0, 0) + (car.userData.groundLift || 0), 0);
   car.rotation.y = 0;
   applyVehicleTerrainPose(0, true);
+  camHeadingLag = heading;
+  desiredCameraPosition(camera.position);
+  lookAtTarget.copy(car.position);
+  lookAtTarget.y += ACTIVE_CAMERA_PRESET.lookHeight;
   for (const o of obstacles) {
     o.vx = 0; o.vz = 0;
     o.tiltX = 0; o.tiltZ = 0; o.tiltVelX = 0; o.tiltVelZ = 0;
@@ -2076,17 +2115,21 @@ function animate() {
   tracks.update(dt);
   updateTrees(dt);
   updateNodeProximity(dt);
-  updateShowcases();
+
   updateCamera(dt);
   garage?.trackCar(car.position, showcaseView?.garage ? 1 - showcaseBlend : 1);
+  updateShowcases(camera.position,scene.fog.far);
+  if (garageModelRoot) garageModelRoot.visible = camera.position.distanceTo(garageModelRoot.position) < scene.fog.far + 24;
+  updateWorld(car.position,forward.x*speed,forward.z*speed);
   updateMeadow(camera.position, car.position);
   updateWoodland(camera.position);
-  updateTreeFocus(car.position);
+  updateTreeFocus(car.position,camera);
   updateAudio();
   // 所有移动/转向/碰撞修正都已完成：先把 car 整棵子树（含车底 AO 与四轮暗斑）
   // 的世界矩阵一次性刷到最新，再同步平行光。阴影贴片与车轮共用同一帧矩阵，
   // 不存在跨帧 lerp，也不存在"车先动、影子后动"的 1 帧延迟。
   updateAtmosphere(dt, reduceMotionQuery?.matches);
+  updateDecor?.();
   updateWildlife(car.position, renderer.domElement.height);
   updateNightLights();
   if (postfx) postfx.begin();

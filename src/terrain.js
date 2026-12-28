@@ -12,7 +12,9 @@
 
 export const TERRAIN_SIZE = 180;
 export const TERRAIN_HALF = 90;
-export const PLAY_LIMIT = 87.5;
+// Keep the authored road bake on its original grid, independently of the world.
+export const WORLD_SIZE = 1000;
+export const PLAY_LIMIT = WORLD_SIZE / 2 - 2.5;
 
 export function clamp01(value) {
   return Math.min(1, Math.max(0, value));

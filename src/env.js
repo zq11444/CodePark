@@ -1,3 +1,6 @@
+import { buildPass } from './pass-scenery.js';
+import { driveHeight, pavedDistance } from './pass.js';
+import { buildCountryside } from './countryside.js';
 import * as THREE from 'three';
 import { orchardMeshes, buildOrchardHorizon } from './orchard.js';
 import { buildMeadow, meadowValue, shadeMeadowGround } from './meadow.js';
@@ -9,16 +12,19 @@ import { mountLanterns } from './lantern.js';
 import {
   GARAGE_X, GARAGE_Z, GARAGE_PAD_HALF_W, GARAGE_PAD_HALF_D, BOARD_BACK, BOARD_HALF_W, BOARD_CLEAR_HALF_D
 } from './showcase.js';
-import { forestFloor } from './forest-floor.js';
+import { streamTerrain, markCrossings } from './world.js';
+import { SIGNS, crossingDistance, fieldReserve, deepWoods, lakeDistance, villageWeight } from './regions.js';
+import { forestFloor, trailDistance, EXTENT } from './forest-floor.js';
 import { buildRiverbank } from './riverbank.js';
 import { paintRiver } from './river.js';
 import { skyMaterial } from './atmosphere.js';
 import { mountainRange } from './mountains.js';
 import { buildWoodland } from './woodland.js';
 import { buildWildlife } from './wildlife.js';
+import { inClearing } from './decor.js';
 import { stylizeMaterial, getWindTime, MOODS, skyWeights, skyClock } from './stylize.js';
 import { getEnvironmentKit, createKitMaterial } from './environment-assets.js';
-import { createTerrainField, drivingSurfaceSampler, smoothstep, terrainMeshSampler } from './terrain.js';
+import { TERRAIN_SIZE, WORLD_SIZE, PLAY_LIMIT, createTerrainField, drivingSurfaceSampler, smoothstep, terrainMeshSampler } from './terrain.js';
 
 /* ============================================================
  * env.js · 沙盘环境与统一公路
@@ -27,8 +33,9 @@ import { createTerrainField, drivingSurfaceSampler, smoothstep, terrainMeshSampl
  * 宽主路 + 接入山脚车库预留地的碎石土路 / 河道 / 松树 / 岩石 / 玩具积木
  * ============================================================ */
 
-export const GROUND_SIZE = 180;
-export const LIMIT = GROUND_SIZE / 2 - 2.5;
+export const GROUND_SIZE = TERRAIN_SIZE; // authored centre only
+export const LIMIT = PLAY_LIMIT;
+export let updateWorld;
 export const HORIZON = 0xf0a978; // 傍晚暖橙地平线，与天空穹顶地平线严格一致，无土黄色断层
 
 // 双道路宽度与预留地：主路为真实几何的双车道公路，碎石路接入山脚车库预留地。
@@ -76,7 +83,7 @@ const RIVER_END_TAPER_LENGTH = 5.0; // 视觉延长段最外端收束长度（�
 // 最终由地形与水面的交线裁出自然岸线，避免出现直截面水边。
 const RIVER_VISUAL_HALF_WIDTH = 5.2;
 // 视觉河道在地图外继续延伸 50m，末端藏进远景林脊和雾里。
-const RIVER_VISUAL_EXTENSION = 50;
+const RIVER_VISUAL_EXTENSION = WORLD_SIZE / 2 - GROUND_SIZE / 2 + 12;
 const RIVER_BED_GRAVEL = Object.freeze({
   lateral: [-2.45, -1.75, -0.88, 0, 0.88, 1.75, 2.45],
   height: [-0.30, -0.50, -0.72, -0.88, -0.72, -0.50, -0.30],
@@ -104,6 +111,7 @@ let gravelRoadPlan = null;
 let riverPlan = null;
 let riverWater = null;   // 河道水面动画状态：每帧由 updateRiverWater 推动真实顶点
 let forest = null;
+let animatedTrees;
 let terrainMesh = null;  // 静态 AO 烘焙目标：Terrain_Heightfield 的顶点色
 let terrainBaseColors = null;
 let horizonForestEntries = []; // 边界森林 AO 遮挡源（构建地形时收集）
@@ -112,8 +120,11 @@ let staticAOBakeInfo = null;  // 烘焙统计，便于验证 / 调参
 const riverSamples = [];
 
 export function setupEnvContext(ctx) {
+  decorKit = ctx.decor;
+  supplyPools.clear();
   scene = ctx.scene;
   trees = ctx.trees;
+  animatedTrees = [];
   obstacles = ctx.obstacles;
   lampPosts = ctx.lampPosts || [];
   streetlightHeads = [];
@@ -126,21 +137,31 @@ export function getTerrainHeightAt(x, z) {
   if (drivingHeight && Math.max(Math.abs(x), Math.abs(z)) <= GROUND_SIZE / 2) {
     return drivingHeight(x, z);
   }
+  if (forest) return driveHeight(x,z,forest.heightAt);
   return terrainField ? terrainField.heightAt(x, z) : 0;
 }
 
 // Fast triangle sampler for the headlight fan, including the forest beyond
 // the map. Avoid querying the road collision grid thousands of times a frame.
 export function getGroundHeight(x, z) {
-  return forest.heightAt(x, z);
+  return driveHeight(x,z,forest.heightAt);
 }
 
 export function getTerrainNormalAt(x, z) {
   if (!terrainField) return [0, 1, 0];
+  if (forest && Math.max(Math.abs(x),Math.abs(z)) > GROUND_SIZE/2) {
+    return forest.normalAt(Math.round(x),Math.round(z),new THREE.Vector3()).toArray();
+  }
   return terrainField.normalAt(x, z);
 }
 
 export function getRoadInfoAt(x, z) {
+  if (Math.max(Math.abs(x),Math.abs(z)) > GROUND_SIZE/2) {
+    const distance = trailDistance(x,z);
+    const paved=pavedDistance(x,z);
+    if(paved<=3.5) return {kind:'main',sample:{halfWidth:3.2,shoulder:.3},distance:paved,edgeDistance:paved-3.5,onRoad:true};
+    return { kind: 'gravel', sample: { halfWidth: 2.2, shoulder: .4 }, distance, edgeDistance: distance-2.6, onRoad: distance<=2.6 };
+  }
   return terrainField ? terrainField.roadInfoAt(x, z) : null;
 }
 
@@ -377,129 +398,44 @@ function buildConiferGeometry(tiers) {
   return geo;
 }
 
-function farRidgeHeight(angle) {
-  return 6.2 + Math.sin(angle * 3 + 0.6) * 2.2 + Math.sin(angle * 7 + 1.7) * 1.1;
-}
-
-function farRidgeProfile(t) {
-  return Math.pow(Math.sin(Math.PI * Math.min(1, Math.max(0, t))), 0.75);
-}
-
-function buildFarRidgeMesh() {
-  forest = forestFloor(terrainMesh.geometry, GROUND_SIZE, riverPlan.visualSamples,
-    (radius, angle) => farRidgeHeight(angle) * farRidgeProfile((radius-132)/68));
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(forest.positions, 3));
-  geo.setAttribute('color', new THREE.Float32BufferAttribute(forest.colors, 3));
-  geo.setAttribute('uv', new THREE.Float32BufferAttribute(forest.uvs, 2));
-  geo.setIndex(forest.indices);
-  geo.computeVertexNormals();
-  forest.joinNormals(geo.attributes.normal);
-  const mesh = new THREE.Mesh(geo, terrainMesh.material);
-  mesh.name = 'Horizon_ForestRidge';
-  mesh.receiveShadow = true;
-  scene.add(mesh);
-}
-
 function buildForestHorizon() {
-  buildFarRidgeMesh();
+  forest = forestFloor(terrainMesh.geometry, GROUND_SIZE, riverPlan.visualSamples);
   const random = seededRandom(0x51f15e);
   const entries = [];
-  const pushTree = (x, z, scale, color, variant) => {
-    if (forest.bankDistance(x,z) < 5.65) return;
-    const y = forest.heightAt(x,z) - .055 * scale;
-    entries.push({ x, z, y, scale, yaw: random() * Math.PI * 2, color, variant });
-  };
-
-  // 紧贴 LIMIT 外侧的密林带：车在 x/z=±87.5 被自然挡住，视觉上是第一排树。
-  // 避让道路终点掉头区、车库预留地、展台预地与河道，避免树长在硬质路面/水面里。
-  const boundaryAllowed = (x, z) => {
-    if (Math.hypot(x, z) < 9) return false;
-    if (Math.hypot(x - endRound.x, z - endRound.z) < 9.5) return false;
-    if (onRoadSurface(x, z, 0.5)) return false;
-    if (isInReservedGaragePad(x, z, 0.8)) return false;
-    if (isInRiverReserve(x, z, 0.6)) return false;
-    return true;
-  };
-  const boundaryGreens = [0x2c4a35, 0x35573d, 0x3e6143, 0x294333, 0x456a4c];
-  for (const side of [-1, 1]) {
-    for (let row = 0; row < 3; row++) {
-      const offset = LIMIT + 1.55 + row * 3.85;
-      for (let along = -offset; along <= offset; along += 3.1 + random() * 2.3) {
-        if (random() < 0.08) continue;
-        const outward = side * (offset + random() * 2.3);
-        const cross = along + (random() - 0.5) * 2.0;
-        for (const candidate of [{ x: outward, z: cross }, { x: cross, z: outward }]) {
-          if (!boundaryAllowed(candidate.x, candidate.z)) continue;
-          pushTree(candidate.x, candidate.z, .94 + random() * .76,
-            boundaryGreens[(random() * boundaryGreens.length) | 0], random() > 0.55 ? 1 : 0);
-        }
-      }
-    }
+  const greens = [0x2c4a35,0x35573d,0x3e6143,0x294333,0x456a4c];
+  // Jittered groves alternate with open valleys. Leave the centre intact,
+  // including the parking apron and turning pad at the northern outlet.
+  for (let i=-EXTENT; i<EXTENT; i+=7) for (let j=-EXTENT; j<EXTENT; j+=7) {
+    const x=i+1+random()*5, z=j+1+random()*5;
+    const edge=Math.max(Math.abs(x),Math.abs(z));
+    if (pavedDistance(x,z)<7 || (Math.abs(x-360)<13 && Math.abs(z+174)<40)) continue;
+    if (edge<88 || edge>EXTENT-1 || trailDistance(x,z)<5.8 || forest.bankDistance(x,z)<6.4) continue;
+    if (edge<96 && (Math.hypot(x-endRound.x,z-endRound.z)<10 || isInExcludedArea(x,z,2))) continue;
+    if (SIGNS.some(([sx,sz])=>Math.abs(x-sx)<4 && Math.abs(z-sz)<5)) continue;
+    const grove=Math.sin(x*.076+Math.sin(z*.047)*2)+Math.cos(z*.081+x*.032);
+    const rim=smoothstep(WORLD_SIZE/2-32,WORLD_SIZE/2,edge);
+    if ((Math.abs(x)<17 && z< -320 && z> -373) || fieldReserve(x,z) || villageWeight(x,z)>.93 || lakeDistance(x,z)<4) continue;
+    const woods=deepWoods(x,z);
+    if (random() > .14+.66*smoothstep(-.36,1.65,grove)+rim*.8+woods*.87) continue;
+    const scale=.98+random()*1.18+rim*.42+woods*1.42;
+    const y=forest.heightAt(x,z)-.065*scale;
+    const color=woods>.5 ? (random()<.5 ? 0x144531 : 0x19372e) : greens[Math.floor(random()*greens.length)];
+    entries.push({x,z,y,scale,color,yaw:random()*Math.PI*2,variant:random()<.5?0:1});
+    forest.shadeTree(x,z,2*scale);
+    registerStaticPedestal(x,z,.28*scale+.08,'grove');
   }
 
-  // 方形边界与环形远山之间补上错落的中景。远离行车范围，不注册碰撞。
-  for (let x=-143; x<144; x+=5.5) {
-    for (let z=-143; z<144; z+=5.5) {
-      const px=x+random()*4, pz=z+random()*4;
-      if (Math.max(Math.abs(px),Math.abs(pz)) < 99 || Math.hypot(px,pz)>146) continue;
-      if (random()<.09) continue;
-      pushTree(px,pz,1.14+random()*1.13,boundaryGreens[Math.floor(random()*boundaryGreens.length)],random()>.5?1:0);
-    }
+  // Frame the clock court and landing without blocking their approach roads.
+  for (const [x,z,scale] of [
+    [-66,363,1.67],[-54,365,1.93],[-57,372,2.35],[-80,339,1.32],
+    [-40,340,1.58],[-91,360,1.37],[-28,362,1.46],
+    [-12,-341,1.73],[14,-342,1.47],[-19,-344,2.14],[22,-341,1.95]
+  ]) {
+    if (trailDistance(x,z)<4 || lakeDistance(x,z)<2) continue;
+    entries.push({x,z,y:forest.heightAt(x,z)-.065*scale,scale,color:greens[2],yaw:x*.63,variant:x&1});
+    forest.shadeTree(x,z,2*scale);
+    registerStaticPedestal(x,z,.28*scale+.08,'grove');
   }
-
-  // 远景连绵森林：覆盖 132-200m 的林脊，树冠用雾色偏移形成层次。
-  const farGreens = [0x30483d, 0x395146, 0x40584a, 0x2b4138];
-  for (let k = 0; k < 430; k++) {
-    const angle = random() * Math.PI * 2;
-    const radius = 138 + random() * 52;
-    const color = new THREE.Color(farGreens[(random() * farGreens.length) | 0]);
-    color.lerp(new THREE.Color(0x7e9185), 0.16 + random() * 0.18);
-    pushTree(Math.cos(angle) * radius, Math.sin(angle) * radius, 1.7 + random() * 1.1, color.getHex(), random() > 0.5 ? 1 : 0);
-  }
-  // 让林冠继续向远处延伸一层，补足天际线边缘。
-  for (let k = 0; k < 170; k++) {
-    const angle = random() * Math.PI * 2;
-    const radius = 202 + random() * 52;
-    const color = new THREE.Color(farGreens[(random() * farGreens.length) | 0]);
-    color.lerp(new THREE.Color(0x8b9b90), 0.38 + random() * 0.12);
-    pushTree(Math.cos(angle) * radius, Math.sin(angle) * radius, 1.1 + random() * 0.7, color.getHex(), random() > 0.5 ? 1 : 0);
-  }
-
-  // 视觉延长段两岸的松林：把水面逐渐夹进林带，并挡住远端的山脊交界。
-  if (riverPlan && riverPlan.visualSamples && riverPlan.visualCore) {
-    const extensionRows = riverPlan.visualExtensionRows || 0;
-    const coreLength = riverPlan.visualCore.length;
-    const extensionRuns = [
-      riverPlan.visualSamples.slice(0, extensionRows),
-      riverPlan.visualSamples.slice(extensionRows + coreLength)
-    ];
-    for (const run of extensionRuns) {
-      for (let i = 0; i < run.length; i += 2) {
-        const sample = run[i];
-        const prev = run[Math.max(0, i - 1)];
-        const next = run[Math.min(run.length - 1, i + 1)];
-        let tx = next.x - prev.x;
-        let tz = next.z - prev.z;
-        const len = Math.hypot(tx, tz) || 1;
-        tx /= len; tz /= len;
-        const nx = -tz;
-        const nz = tx;
-        for (const side of [-1, 1]) {
-          if (random() < 0.18) continue;
-          const lateral = side * (5.8 + random() * 3.3);
-          pushTree(
-            sample.x + nx * lateral,
-            sample.z + nz * lateral,
-            1.1 + random() * 0.9,
-            boundaryGreens[(random() * boundaryGreens.length) | 0],
-            random() > 0.5 ? 1 : 0
-          );
-        }
-      }
-    }
-  }
-
   // 只保留地形范围内的边界林，作为地形顶点色 AO 的静态遮挡源；远景林不投到地表。
   horizonForestEntries = entries
     .filter((entry) => Math.abs(entry.x) <= 90 && Math.abs(entry.z) <= 90)
@@ -981,8 +917,7 @@ function prepareRiver() {
   const visualCore = visualPoints.map((p) => ({ x: p.x, z: p.z }));
   const visualRowSpacing = visualLength / visualSegments;
 
-  // 只给视觉水面/河床加一段地图外延长线，不改动地形下切、碰撞与可行车范围。
-  // 远端延伸到半径约 160m，被 132-200m 的远景林脊挡住并在雾里收束。
+  // Continue the water, bed and bank collisions past the new driving limit.
   const extensionRows = Math.max(1, Math.ceil(RIVER_VISUAL_EXTENSION / visualRowSpacing));
   const extendVisual = (end, inward, bendSign) => {
     let dx = end.x - inward.x;
@@ -995,7 +930,7 @@ function prepareRiver() {
     for (let i = 1; i <= extensionRows; i++) {
       const distance = i * visualRowSpacing;
       const t = Math.min(1, distance / RIVER_VISUAL_EXTENSION);
-      const bend = bendSign * 5.2 * t * t;
+      const bend = bendSign * (5.2*t*t + 13*Math.sin(t*9)*smoothstep(.08,.6,t));
       list.push({
         x: end.x + dx * distance + nx * bend,
         z: end.z + dz * distance + nz * bend
@@ -1417,7 +1352,7 @@ function buildRiverBed() {
 
 function buildRiver(renderer) {
   if (!riverPlan) return null;
-  const samples = riverPlan.samples;
+  const samples = riverPlan.visualSamples;
   const meshSamples = riverPlan.visualSamples;
   const widthDivisions = 4;
   const rowSpacing = riverPlan.visualRowSpacing || 1.79;
@@ -1478,13 +1413,15 @@ function buildRiver(renderer) {
     riverLength: riverPlan.visualLength,
     rowSpacing: riverPlan.visualRowSpacing
   };
-  riverWater.updateBank = buildRiverbank(scene, forest.heightAt, GROUND_SIZE, riverWater, seededRandom(0xbad5eed));
+  riverWater.updateBank = buildRiverbank(scene, forest.heightAt, WORLD_SIZE, riverWater, seededRandom(0xbad5eed));
   updateRiverWater(getWindTime());
 
-  // 河流是景观边界：沿岸布一圈静态圆碰撞，车辆不能涉水，也不影响地图其余二维碰撞结构。
-  for (let i = 0; i < samples.length; i += 2) {
+  // Gaps only at the two raised crossings. Reserve half a car width at the shoulders.
+  for (let i = 0; i < samples.length; i++) {
+    if (crossingDistance(samples[i].x)<9) continue;
     registerStaticPedestal(samples[i].x, samples[i].z, RIVER_SPEC.collisionRadius, 'river');
   }
+  markCrossings(scene,forest,samples,registerStaticPedestal);
   return water;
 }
 
@@ -1686,6 +1623,7 @@ export function isInReservedGaragePad(x, z, margin = 0) {
 
 // 草海 / 岩石 / 积木 / 碎石共用的净空总闸：公路 + 起点圆盘 + 展板 + 停车区 + 车库平台 + 水岸 + 河道 + 预留地。
 export function isInExcludedArea(x, z, margin = 0) {
+  if (typeof decorKit !== 'undefined' && decorKit && inClearing(x, z, margin)) return true;
   return isInStartRoundabout(x, z, margin) ||
     isInEndRoundabout(x, z, margin) ||
     isInParkingZone(x, z, margin) ||
@@ -1712,7 +1650,7 @@ export function findClearSpot(x, z, radius = 0, clearance = ROAD_CLEARANCE) {
       const a = (k / steps) * Math.PI * 2;
       const nx = x + Math.cos(a) * dist;
       const nz = z + Math.sin(a) * dist;
-      if (Math.abs(nx) > LIMIT - 3 || Math.abs(nz) > LIMIT - 3) continue;
+      if (Math.abs(nx) > GROUND_SIZE/2 - 5.5 || Math.abs(nz) > GROUND_SIZE/2 - 5.5) continue;
       if (canPlaceProp(nx, nz, radius, clearance)) return { x: nx, z: nz };
     }
   }
@@ -1965,9 +1903,9 @@ function buildGroundDetails() {
     distance: roadEdgeDistance(road),
     // The mesh outline already includes the turning pads. Keep all other reserves.
     allowed: (x, z) => !isInGaragePad(x,z) && !isInParkingZone(x,z) && !isInShowcaseBoard(x,z) &&
-      !isInRiverReserve(x,z) && !isInReservedGaragePad(x,z)
+      !isInRiverReserve(x,z) && !isInReservedGaragePad(x,z) && !(decorKit && inClearing(x,z,.6))
   };
-  if (!buildMeadow(scene, terrainMesh.geometry, GROUND_SIZE, allowed, verge)) {
+  if (!buildMeadow(scene, terrainMesh.geometry, GROUND_SIZE, allowed, verge, forest)) {
     buildFallbackGrass();
   } else if (road) {
     road.getObjectByName('Road_Wildflowers').removeFromParent();
@@ -2125,7 +2063,7 @@ export function createTree(x, z, scale = 1, tint = 0x5fae72, groundY = 0) {
 }
 
 export function updateTrees(dt) {
-  for (const t of trees) {
+  for (const t of typeof animatedTrees === 'undefined' ? trees : animatedTrees) {
     if (!t.pivot) continue;
     t.swayVelX += (-t.swayX * 80 - t.swayVelX * 11) * dt;
     t.swayVelZ += (-t.swayZ * 80 - t.swayVelZ * 11) * dt;
@@ -2193,6 +2131,7 @@ function syncTreeCrownInstances(t) {
 export function batchTreesForRender() {
   if (treeBatch || kitTreeBatch || trees.length === 0) return;
   const realTrees = trees.filter((t) => t.pivot && t.pivot.isObject3D);
+  animatedTrees = realTrees;
   const kit = readEnvironmentKit();
   const orchard = orchardMeshes(scene, realTrees.length);
   if (orchard || (kit && kit.pines && kit.pines.length)) {
@@ -2381,78 +2320,69 @@ export function addRockPile(cx, cz, pieces) {
   }
 }
 
-// P1-2：玩具积木渲染实例池。物理仍用每个 o.mesh（保留 Box3.setFromObject 与
-// 位置/倾斜弹簧），但渲染改由 1 个 InstancedMesh 承担：o.mesh 设 visible=false，
-// 每帧由 syncObstacleInstances 把 o.mesh 的 position/rotation 写进实例矩阵。
-let blockPool = null;
-function getBlockPool() {
-  if (blockPool) return blockPool;
-  const CAP = 128;
+// Unit-size Blender meshes share the original blocks' physical dimensions.
+let decorKit;
+const supplyPools = new Map();
+function getSupplyPool(kind) {
+  if (supplyPools.has(kind)) return supplyPools.get(kind);
+  const source = decorKit?.[kind];
   const mesh = new THREE.InstancedMesh(
-    new THREE.BoxGeometry(1, 1, 1),
-    new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.55, metalness: 0.05, flatShading: true }),
-    CAP
+    source?.geometry ?? new THREE.BoxGeometry(),
+    new THREE.MeshStandardMaterial({
+      vertexColors: !!source, flatShading: true, roughness: .87,
+      color: source ? 0xffffff : { Crate: 0xb67341, Bale: 0xe6ad42, Barrel: 0x854729 }[kind]
+    }), 128
   );
-  mesh.castShadow = true;
-  mesh.receiveShadow = true;
+  mesh.name = 'Supplies_' + kind;
+  mesh.count = 0;
+  mesh.castShadow = mesh.receiveShadow = true;
+  // Movable items can be pushed outside the original group bounds.
+  mesh.frustumCulled = false;
+  mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
   scene.add(mesh);
-  blockPool = { mesh, dummy: new THREE.Object3D(), color: new THREE.Color(), count: 0, cap: CAP };
-  return blockPool;
+  supplyPools.set(kind, mesh);
+  return mesh;
 }
 
-// 每帧同步：把所有积木实例的矩阵从 o.mesh 刷新（位置 + 倾斜）。
+function syncSupply(o) {
+  const { mesh, pool } = o;
+  if (o.lastX === o.x && o.lastZ === o.z && o.lastY === mesh.position.y &&
+      Math.abs(o.lastTiltX - o.tiltX) + Math.abs(o.lastTiltZ - o.tiltZ) < .0001) return;
+  o.lastX = o.x;
+  o.lastZ = o.z;
+  o.lastY = mesh.position.y;
+  o.lastTiltX = o.tiltX;
+  o.lastTiltZ = o.tiltZ;
+  mesh.updateMatrix();
+  pool.setMatrixAt(o._instSlot, mesh.matrix);
+  pool.instanceMatrix.needsUpdate = true;
+}
+
 export function syncObstacleInstances(list) {
-  if (!blockPool) return;
-  const d = blockPool.dummy;
-  let n = 0;
-  for (const o of list) {
-    if (o.isLetter || o._instSlot === undefined) continue;
-    d.position.set(o.x, o.mesh.position.y, o.z);
-    d.rotation.set(o.tiltX, 0, o.tiltZ);
-    d.scale.set(o.w, o.h, o.d);
-    d.updateMatrix();
-    blockPool.mesh.setMatrixAt(o._instSlot, d.matrix);
-    n++;
-  }
-  blockPool.mesh.count = n;
-  blockPool.mesh.instanceMatrix.needsUpdate = true;
+  for (const o of list) if (o.pool) syncSupply(o);
 }
 
-export function addObstacleBlock(cx, cz, dx, dz, w, h, d, color, baseY = 0) {
-  // 单块积木若落在公路 / 停车框内则直接跳过，保证行车路线全程无阻
+export function addObstacleBlock(cx, cz, dx, dz, w, h, d, kind, baseY = 0) {
   const bx = cx + dx;
   const bz = cz + dz;
   if (!canPlaceProp(bx, bz, Math.max(w, d) / 2)) return;
-  const mesh = new THREE.Mesh(
-    new THREE.BoxGeometry(w, h, d),
-    new THREE.MeshStandardMaterial({ color, roughness: 0.55, metalness: 0.05, flatShading: true })
-  );
+  const pool = getSupplyPool(kind);
+  if (pool.count >= pool.instanceMatrix.count) return;
+  const slot = pool.count++;
+  const mesh = new THREE.Object3D();
+  mesh.scale.set(w, h, d);
   const x = bx, z = bz;
   const groundOffset = baseY;
   baseY += getTerrainHeightAt(x, z);
   mesh.position.set(x, baseY + h / 2, z);
-  mesh.visible = false;   // 渲染改由 blockPool 承担；mesh 保留给碰撞/物理
-  scene.add(mesh);
-  const pool = getBlockPool();
-  const slot = pool.count < pool.cap ? pool.count++ : -1;
-  if (slot >= 0) {
-    pool.dummy.position.set(x, baseY + h / 2, z);
-    pool.dummy.rotation.set(0, 0, 0);
-    pool.dummy.scale.set(w, h, d);
-    pool.dummy.updateMatrix();
-    pool.mesh.setMatrixAt(slot, pool.dummy.matrix);
-    pool.mesh.setColorAt(slot, pool.color.setHex(color));
-    pool.mesh.count = pool.count;
-    pool.mesh.instanceMatrix.needsUpdate = true;
-    if (pool.mesh.instanceColor) pool.mesh.instanceColor.needsUpdate = true;
-  }
   const o = {
     mesh, w, h, d, x, z, homeX: x, homeZ: z, minY: baseY, maxY: baseY + h,
     vx: 0, vz: 0, mass: Math.max(1, w * h * d * 3),
     tiltX: 0, tiltZ: 0, tiltVelX: 0, tiltVelZ: 0, box: new THREE.Box3(),
-    _instSlot: slot, groundOffset
+    pool, _instSlot: slot, groundOffset
   };
   syncObstacleBox(o);
+  syncSupply(o);
   obstacles.push(o);
 }
 
@@ -2498,25 +2428,23 @@ function buildProps() {
     addRockPile(x, z, [[0, 0, 2.2, true], [2.0, 1.2, 1.25, false], [-1.7, 1.5, 0.95, false]]);
   }
 
-  const C = { red: 0xff6b6b, yellow: 0xffd166, blue: 0x4d96ff, green: 0x4ecdc4, orange: 0xff9f1c, purple: 0xa78bfa };
-  const colors = [C.red, C.yellow, C.blue, C.green, C.orange, C.purple];
   for (let row = 0; row < 2; row++) {
     const count = row === 0 ? 9 : 8;
     for (let i = 0; i < count; i++) {
       addObstacleBlock(-8 + i * 2 + (row ? 1 : 0), -30 + row * 1.05, 0, 0,
-        1.7, 0.72, 0.82, colors[(i + row * 2) % colors.length]);
+        1.7, 0.72, 0.82, 'Bale');
     }
   }
   for (let r = 0; r < 5; r++) {
     for (let i = 0; i <= r; i++) {
       addObstacleBlock(-26 + (i - r / 2) * 1.05, 14 - r * 1.05, 0, 0,
-        0.82, 1.12, 0.82, colors[(i + r) % colors.length]);
+        0.82, 1.12, 0.82, i % 3 === 1 ? 'Crate' : 'Barrel');
     }
   }
   for (let ix = -1; ix <= 1; ix++) {
     for (let iz = -1; iz <= 1; iz++) {
       addObstacleBlock(27 + ix * 1.15, -14 + iz * 1.15, 0, 0,
-        0.78, 1.35, 0.78, colors[(ix * 3 + iz * 5 + 12) % colors.length]);
+        0.78, 1.35, 0.78, 'Barrel');
     }
   }
   [
@@ -2524,12 +2452,12 @@ function buildProps() {
     [-23.5, -16.8], [-15.8, -16.2], [-21.1, -23.4], [-16.4, -24.5],
     [18, 20], [21.3, 18.7], [17.4, 22.6], [22.7, 22.1],
     [16.1, 17.4], [24.1, 20.3], [18.8, 24.8], [20.5, 16.6]
-  ].forEach(([x, z], i) => addObstacleBlock(x, z, 0, 0, 0.95, 0.88, 0.95, colors[i % colors.length]));
+  ].forEach(([x, z], i) => addObstacleBlock(x, z, 0, 0, 0.95, 0.88, 0.95, i % 4 === 3 ? 'Barrel' : 'Crate'));
   for (let i = 0; i < 7; i++) {
-    addObstacleBlock(-6 + i * 2, 30, 0, 0, 1.55, 0.78, 0.8, colors[(i + 3) % colors.length]);
+    addObstacleBlock(-6 + i * 2, 30, 0, 0, 1.55, 0.78, 0.8, 'Bale');
   }
   [[-8, 34], [8.5, 32], [50, 8], [-34, -8], [34, -8]].forEach(([x, z], i) => {
-    addObstacleBlock(x, z, 0, 0, 0.85, 1.2, 0.85, colors[(i + 1) % colors.length]);
+    addObstacleBlock(x, z, 0, 0, 0.85, 1.2, 0.85, 'Barrel');
   });
 }
 
@@ -2600,6 +2528,14 @@ export function buildEnvironment(ctx) {
   buildStreetlights(ctx.lantern);
   batchTreesForRender();
   bakeStaticVertexAO();
+  const terrain = streamTerrain(scene, terrainMesh, forest);
+  const districts = buildCountryside(ctx,forest.heightAt,seededRandom(3722),riverWater.fireflySites,matchMedia('(pointer: coarse)').matches);
+  const landmarks = buildPass(ctx,forest.heightAt,terrainMesh.material);
+  updateWorld = (p,vx,vz) => {
+    landmarks(p);
+    terrain(p,vx,vz);
+    districts(p);
+  };
   return buildWildlife(scene, {
     trees, edge: horizonForestEntries, shrubs: woodlandShade, bank: riverWater.fireflySites,
     ground: forest.heightAt, allowed: canPlaceProp, random: seededRandom(0xf10a7),

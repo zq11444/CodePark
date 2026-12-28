@@ -2,17 +2,17 @@ import * as THREE from 'three';
 
 // Only bake the strip spanned by the river. The animated surface samples this
 // height field to follow the terrain triangles, including irregular banks.
-function bankMap(heightAt, size, samples, radius) {
+function bankMap(heightAt, size, samples, radius, level=0, center=0) {
   const zs = samples.map(p => p.z);
-  const low = Math.max(-size / 2, Math.min(...zs) - radius);
-  const high = Math.min(size / 2, Math.max(...zs) + radius);
-  const width = 1024, height = 128;
+  const low = Math.max(center-size / 2, Math.min(...zs) - radius);
+  const high = Math.min(center+size / 2, Math.max(...zs) + radius);
+  const width = level ? 384 : 1536, height = level ? 256 : 128;
   const data = new Uint8Array(width * height);
   for (let j = 0; j < height; j++) {
     const z = low + (j + .5) / height * (high - low);
     for (let i = 0; i < width; i++) {
       const x = ((i + .5) / width - .5) * size;
-      const y = heightAt(x, z);
+      const y = heightAt(x, z)-level;
       data[j * width + i] = Math.round(255 * THREE.MathUtils.clamp((y + 1) / 1.5, 0, 1));
     }
   }
@@ -25,6 +25,7 @@ function bankMap(heightAt, size, samples, radius) {
 const riverShader = /* glsl */`
 uniform sampler2D uBanks;
 uniform vec4 uBankBounds;
+uniform float uWaterLevel;
 
 float riverHash(vec2 p) {
   vec3 q = fract(p.xyx * vec3(.1031,.103,.0973));
@@ -47,7 +48,7 @@ float ripples(vec2 p, float time) {
 
 vec3 riverColor(vec3 lit, vec3 world, vec2 uv, vec3 mood, float t, float cloud, inout float opacity) {
   vec2 bankUV = (world.xz - uBankBounds.xy) / uBankBounds.zw;
-  float ground = texture2D(uBanks, bankUV).r * 1.5 - 1.;
+  float ground = texture2D(uBanks, bankUV).r * 1.5 - 1. + uWaterLevel;
   float depth = max(0., world.y - ground);
   // Fade the last tapered metres into the distant forest.
   depth = mix(depth, clamp((4.75 - abs(uv.y)) * .75, 0., 1.),
@@ -71,6 +72,26 @@ vec3 riverColor(vec3 lit, vec3 world, vec2 uv, vec3 mood, float t, float cloud, 
   float border = abs(uv.y) + curl * .35 + .26 * sin(uv.x*2. + b*.38);
   float trees = smoothstep(2.24,2.42,border) * (.35 + .45*grazing);
   water *= mix(vec3(1.),vec3(.38,.68,.55),trees);
+  #ifdef MOUNTAIN_LAKE
+    // Filter distant wavelets before they collapse into parallel scan lines.
+    float nearWave=1.-smoothstep(.24,1.15,fwidth(uv.y)+fwidth(uv.x));
+    float sweep=sin(p.x*.23+p.y*.39+sin(p.y*.37+t*.41)*1.3);
+    curl=mix(sweep*.52,curl,nearWave);
+    band=smoothstep(.08,.31,curl);
+    float azimuth=atan(view.x,view.z+.00001);
+    float slope=.105+.017*sin(azimuth*12.)+.009*sin(azimuth*39.+.5)+curl*.012;
+    slope+=.006*sin(uv.y*2.1+sweep+t*.47)*(1.-smoothstep(.35,1.2,fwidth(uv.y)));
+    float mountain=1.-smoothstep(slope,slope+.009,abs(view.y));
+    vec3 shade=vec3(.044,.246,.24)*mood.x+vec3(.176,.094,.153)*mood.y+vec3(.012,.032,.065)*mood.z;
+    vec3 mirror=mix(sky,shade,mountain);
+    vec3 pool=vec3(.024,.328,.385)*mood.x+vec3(.203,.126,.245)*mood.y+vec3(.012,.045,.098)*mood.z;
+    water=mix(pool,mirror,.19+.5*grazing);
+    water=mix(water,shallows,.64*shallow);
+    water=mix(water,light,.054*band+.127*ripples(p*vec2(.29,.73),t*.64));
+    water*=1.-.47*cloud;
+    // Fade the short waves and soften the far shore into the reflected sky.
+    water=mix(water,sky,.14*smoothstep(54.,104.,distance(world,cameraPosition)));
+  #endif
   float detail = 1. - smoothstep(14.,39.,distance(world,cameraPosition));
   float foamWidth = .045 + .034 * curl + .022 * sin(p.x * 10. + b);
   float edge = 1. - smoothstep(foamWidth,foamWidth+.03,depth);
@@ -93,14 +114,16 @@ vec3 riverColor(vec3 lit, vec3 world, vec2 uv, vec3 mood, float t, float cloud, 
 }
 `;
 
-export function paintRiver(material, heightAt, size, samples, radius) {
-  const { map, bounds } = bankMap(heightAt, size, samples, radius);
+export function paintRiver(material, heightAt, size, samples, radius, level=0, center=0) {
+  const { map, bounds } = bankMap(heightAt, size, samples, radius, level, center);
   material.defines.PAINT_RIVER = 1;
+  if(level) material.defines.MOUNTAIN_LAKE = 1;
   material.defines.USE_UV = 1;
   const compile = material.onBeforeCompile;
   const key = material.customProgramCacheKey();
   material.onBeforeCompile = shader => {
     compile(shader);
+    shader.uniforms.uWaterLevel = { value: level };
     shader.uniforms.uBanks = { value: map };
     shader.uniforms.uBankBounds = { value: bounds };
     shader.fragmentShader = shader.fragmentShader.replace('#include <common>', '#include <common>\n' + riverShader);

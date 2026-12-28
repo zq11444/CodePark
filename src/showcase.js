@@ -506,10 +506,11 @@ export function setShowcaseNightGlow(on) {
   }
 }
 
-export function updateShowcases() {
+export function updateShowcases(viewer, fogFar) {
   const t = performance.now() * 0.001;
   for (const s of showcases) {
-    if (!s.lit) continue;
+    if (viewer) s.group.visible = viewer.distanceTo(s.group.position) < fogFar + 20;
+    if (!s.lit || !s.group.visible) continue;
     const base = showcaseNightGlow ? 3.4 : 2.2;
     const wave = 0.55 * (0.5 + 0.5 * Math.sin(t * 1.8 + s.phase));
     s.accentMat.emissiveIntensity = base + wave;

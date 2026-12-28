@@ -1,23 +1,46 @@
-import { smoothstep, terrainMeshSampler } from './terrain.js';
+import { smoothstep, terrainMeshSampler, TERRAIN_HALF, WORLD_SIZE } from './terrain.js';
 
-// Extend the edge vertices of the playable square into a single forest floor.
-// Keep the river corridor fine, then progressively coarsen the distant ridge.
-export function forestFloor(geometry, size, samples, ridge) {
+import { pavedDistance, roadbed } from './pass.js';
+import { districtRoad, regionalHeight } from './regions.js';
+
+// Keep the original 3×3 centre in the Blender grid.
+export const TILE = TERRAIN_HALF * 2 / 3;
+export const EXTENT = Math.ceil((WORLD_SIZE / 2 - TERRAIN_HALF) / TILE) * TILE + TERRAIN_HALF;
+const edgeOf = (x,z) => Math.max(Math.abs(x), Math.abs(z));
+const mix = (a,b,t) => a + (b-a)*t;
+
+// A rounded loop and a spur running north from the last cinema's turning pad.
+// Hold the east and west legs straight across the river.
+export function trailDistance(x,z) {
+  const warp = smoothstep(0,60,Math.abs(z+78));
+  const dx = Math.abs(x + warp * (9*Math.sin(z*.038) + 5*Math.cos(z*.061))) - 115;
+  const dz = Math.abs(z + 9*Math.sin(x*.036)) - 127;
+  const loop = Math.hypot(Math.max(dx,0),Math.max(dz,0)) + Math.min(0,Math.max(dx,dz)) - 45;
+  const spur = Math.hypot(x+74-8*(1-Math.cos(Math.max(0,z-93)*.058)), Math.max(0,86-z,z-178));
+  const inner=Math.min(Math.abs(loop), spur, pavedDistance(x,z));
+  return Math.max(Math.abs(x),Math.abs(z))>130 ? Math.min(inner,districtRoad(x,z)) : inner;
+}
+
+export function forestFloor(geometry, size, samples) {
   const half = size / 2;
   const inner = terrainMeshSampler(geometry, size);
-  const segments = Math.sqrt(geometry.attributes.position.count) - 1;
-  const step = size / segments;
-  const axis = Array.from({length: segments+1}, (_,i) => i*step-half);
-  const outside = [];
-  for (let x=half+step; x<=205; x+=x<98 ? step : x<144 ? 4.5 : 10) outside.push(x);
-  const xs = [...outside.map(x=>-x).reverse(), ...axis, ...outside];
-  const n = xs.length;
-  const heights = new Float32Array(n*n);
-  const ids = new Int32Array(n*n);
-  const positions = [], colors = [], uvs = [], indices = [];
+  // Heights are shared by navigation, light beams, vegetation and both LODs.
+  // Only scalar samples persist after a mesh is evicted (~4 MiB).
+  const stride = 2*EXTENT+1;
+  const heights = new Float32Array(stride*stride).fill(NaN);
+  // Occlusion at the bases of static groves survives LOD changes.
+  const shade = new Uint8Array(stride*stride);
+  function shadeTree(x,z,r) {
+    for(let j=Math.floor(z-r);j<=z+r;j++) for(let i=Math.floor(x-r);i<=x+r;i++) {
+      if (edgeOf(i,j)>EXTENT) continue;
+      const k=(j+EXTENT)*stride+i+EXTENT;
+      const falloff=1-smoothstep(0,r,Math.hypot(i-x,j-z));
+      shade[k]=Math.max(shade[k],Math.round(132*falloff));
+    }
+  }
+  const lightAt=(x,z)=>1-shade[(z+EXTENT)*stride+x+EXTENT]/255;
+  const clamp = x => Math.min(half,Math.max(-half,x));
 
-  // The visual river is monotone in X. Project onto its local segment rather
-  // than using the distance to the last playable sample at both outlets.
   function bankDistance(x,z) {
     let lo=0, hi=samples.length-1;
     while (hi-lo>1) {
@@ -30,77 +53,43 @@ export function forestFloor(geometry, size, samples, ridge) {
     const t=Math.max(0,Math.min(1,((x-a.x)*dx+(z-a.z)*dz)/(dx*dx+dz*dz)));
     return Math.hypot(x-a.x-t*dx,z-a.z-t*dz);
   }
-  for (let j=0; j<n; j++) {
-    const z=xs[j];
-    for (let i=0; i<n; i++) {
-      const x=xs[i], k=j*n+i;
-      const edge=Math.max(Math.abs(x),Math.abs(z))-half;
-      if (edge<0) continue;
-      const radius=Math.hypot(x,z);
-      const ripple=Math.sin(x*.15+z*.08)+.65*Math.cos(z*.23-x*.04);
-      const shoulder=(3.2+1.24*ripple)*smoothstep(0,23,edge)*(1-smoothstep(122,158,radius));
-      const hills=shoulder+ridge(radius,Math.atan2(z,x))-.04;
-      const d=bankDistance(x,z);
-      const channel=-.95+1.25*smoothstep(3.1,5.15,d);
-      const valley=smoothstep(5,14,d);
-      const relief=channel+(hills-channel)*valley;
-      const seam=inner(Math.max(-half,Math.min(half,x)),Math.max(-half,Math.min(half,z)));
-      const blend=smoothstep(0,3+12*valley,edge);
-      const y=seam+(relief-seam)*blend;
-      heights[k]=y;
-      ids[k]=positions.length/3;
-      positions.push(x,y,z);
-      const shade=.74-(.49+.05*ripple)*smoothstep(0,8,edge);
-      colors.push(shade*.86,shade,shade*.88);
-      uvs.push(x/size+.5,z/size+.5);
-    }
-  }
-  for (let j=0; j<n-1; j++) {
-    for (let i=0; i<n-1; i++) {
-      if (xs[i]>=-half && xs[i]<half && xs[j]>=-half && xs[j]<half) continue;
-      const k=j*n+i;
-      indices.push(ids[k],ids[k+n],ids[k+1],ids[k+1],ids[k+n],ids[k+n+1]);
-    }
-  }
-  function cell(x) {
-    let lo=0, hi=n-1;
-    while (hi-lo>1) {
-      const m=(lo+hi)>>1;
-      if (xs[m]<=x) lo=m;
-      else hi=m;
-    }
-    return lo;
-  }
-  // Use the same diagonal as the index buffer so roots sit on the mesh.
-  function heightAt(x,z) {
-    const edge=Math.max(Math.abs(x),Math.abs(z));
+
+  function vertex(x,z) {
+    const edge = edgeOf(x,z);
     if (edge<=half) return inner(x,z);
-    if (edge>xs[n-1]) return -.04;
-    const i=cell(x), j=cell(z), k=j*n+i;
-    const u=(x-xs[i])/(xs[i+1]-xs[i]), v=(z-xs[j])/(xs[j+1]-xs[j]);
-    const b=heights[k+1], c=heights[k+n];
-    return u+v<=1 ? heights[k]*(1-u-v)+b*u+c*v
-      : heights[k+n+1]*(u+v-1)+b*(1-v)+c*(1-u);
+    if (edge>EXTENT) return 0;
+    const k = (z+EXTENT)*stride+x+EXTENT;
+    if (!Number.isNaN(heights[k])) return heights[k];
+    const d = bankDistance(x,z);
+    const ripple = Math.sin(x*.056+z*.018) + .76*Math.cos(z*.071-x*.024);
+    const upland = smoothstep(128,244,edge);
+    const hill = 4.7 + ripple*2.1 + upland*(5 + 4*Math.sin(z*.032+x*.04))
+      + .38*Math.sin(x*.14)*Math.cos(z*.12);
+    const ridge = smoothstep(WORLD_SIZE/2-36,EXTENT,edge)*(14+3*ripple);
+    const land = edge>200 ? regionalHeight(x,z,hill) : hill;
+    const causeway = 1-smoothstep(3.7,6,Math.abs(Math.abs(x)-160));
+    const bed = mix(-.95+1.25*smoothstep(3.1,5.15,d),.72,causeway);
+    const relief = roadbed(x,z,mix(bed,land+ridge,smoothstep(5,48,d)));
+    const seam = edge<half+32 ? inner(clamp(x),clamp(z)) : 0;
+    heights[k] = mix(seam,relief,smoothstep(0,3+29*smoothstep(5,14,d),edge-half));
+    return heights[k];
   }
-  // The two meshes have separate indices along the same rim. Match their
-  // smooth normals before sampling the grass roots on the playable side.
-  function joinNormals(outer) {
-    const inner = geometry.attributes.normal;
-    function join(i,j) {
-      const a=j*(segments+1)+i, b=ids[(j+outside.length)*n+i+outside.length];
-      const x=inner.getX(a)+outer.getX(b);
-      const y=inner.getY(a)+outer.getY(b);
-      const z=inner.getZ(a)+outer.getZ(b);
-      const scale=1/Math.hypot(x,y,z);
-      inner.setXYZ(a,x*scale,y*scale,z*scale);
-      outer.setXYZ(b,x*scale,y*scale,z*scale);
+
+  function normalAt(x,z,out) {
+    if (edgeOf(x,z)===half) {
+      inner(x,z,out);
+      return out;
     }
-    for (let i=0; i<segments; i++) {
-      join(i,0);
-      join(segments,i);
-      join(segments-i,segments);
-      join(0,segments-i);
-    }
+    return out.set(vertex(x-1,z)-vertex(x+1,z),2,vertex(x,z-1)-vertex(x,z+1)).normalize();
   }
-  return {positions,colors,uvs,indices,heightAt,bankDistance,joinNormals};
+
+  function heightAt(x,z,normal) {
+    if (edgeOf(x,z)<=half) return inner(x,z,normal);
+    const i=Math.floor(x), j=Math.floor(z), u=x-i, v=z-j;
+    const b=vertex(i+1,j), c=vertex(i,j+1);
+    const lower=u+v<=1, a=lower ? vertex(i,j) : vertex(i+1,j+1);
+    if (normal) normal.set(lower?a-b:c-a,1,lower?a-c:b-a).normalize();
+    return lower ? a*(1-u-v)+b*u+c*v : a*(u+v-1)+b*(1-v)+c*(1-u);
+  }
+  return {heightAt,bankDistance,normalAt,vertex,shadeTree,lightAt};
 }

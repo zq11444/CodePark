@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { crossingDistance } from './regions.js';
 import { stylizeMaterial } from './stylize.js';
 
 const TAU = 2 * Math.PI;
@@ -111,7 +112,7 @@ export function buildRiverbank(scene, ground, size, river, random) {
     for (let row = 1; row < rowCount-1; row += 2 + Math.floor(random()*3)) {
       const mid = row*colCount + (colCount-1)/2;
       const center = vertex(mid);
-      if (Math.abs(center.x) > size/2 + 25) continue;
+      if (Math.abs(center.x) > size/2 + 8 || crossingDistance(center.x)<7) continue;
       const outward = vertex(mid+side).sub(center).normalize();
       const along = vertex(mid+colCount).sub(vertex(mid-colCount)).normalize();
       const at = (s, d) => center.clone().addScaledVector(along,s).addScaledVector(outward,d);

@@ -75,7 +75,7 @@ void main() {
   vProfile = profile;
   // Compress the kilometre-scale view into the camera's 800 m far plane.
   vec3 p = position;
-  p.xz -= cameraPosition.xz * .42;
+  p.xz -= cameraPosition.xz * .18;
   p.y -= cameraPosition.y;
   float radius = length(position.xz);
   vAir = vec3(length(p.xz) / radius, summit - profile.y, position.x / radius);

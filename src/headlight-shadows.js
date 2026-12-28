@@ -6,7 +6,7 @@ export const ROWS = 48;
 const STEP = .5;
 const FAN = 1;
 
-export function createBeamShadows(THREE, height, trees, posts, blocks) {
+export function createBeamShadows(THREE, height, trees, posts, blocks, nearby = () => trees) {
   const data = new Uint8Array(COLUMNS * ROWS * 4);
   const map = new THREE.DataTexture(data, COLUMNS, ROWS);
   map.minFilter = map.magFilter = THREE.LinearFilter;
@@ -64,8 +64,9 @@ export function createBeamShadows(THREE, height, trees, posts, blocks) {
         peaks[i] = Math.max(peaks[i], (y - light.y) / depth);
       }
     }
-    for (const t of trees) {
-      if (t.pivot) cast(light, t, t.radius * .72, channel);
+    for (const t of nearby(light.x,light.z)) {
+      if (t.kind === 'windmill') cast(light, t, t.radius, channel);
+      else if (t.pivot || t.kind === 'grove') cast(light, t, t.radius * .72, channel);
       else if (t.kind === 'rock') cast(light, t, t.radius * .8, channel, height(t.x, t.z) + t.radius);
     }
     for (const p of posts) cast(light, p, .11, channel);
