@@ -425,7 +425,8 @@ check('streamed hills, groves and animated river share the outer surface',
   riverBedHeightsMatch && riverBedLateralMatch && riverBedHalfWidth < riverWaterHalfWidth &&
   riverBedHighestWithJitter < riverLowestWater &&
   /function buildRiverBed/.test(envSrc) && /mesh\.name = 'River_Bed'/.test(envSrc) &&
-  /registerStaticPedestal\(samples\[i\]\.x, samples\[i\]\.z, RIVER_SPEC\.collisionRadius, 'river'\)/.test(envSrc));
+  !/registerStaticPedestal\([^;]*'river'\)/.test(envSrc) &&
+  /riverDrive\.sample\(/.test(mainSrc));
 // Terrain joins, normals and river outlets are tested in streaming.test.mjs.
 check('tree crowns vary local rotation, offset and scale before batching',
   /crown\.position\.set\(/.test(envSrc) && /crown\.rotation\.y = Math\.random/.test(envSrc) &&

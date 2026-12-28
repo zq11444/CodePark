@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 154">
+ <defs>
+  <linearGradient id="sky" x2="0" y2="1"><stop stop-color="#85c5cf"/><stop offset=".64" stop-color="#fceac2"/></linearGradient>
+  <linearGradient id="field" x2=".2" y2="1"><stop stop-color="#dfda79"/><stop offset="1" stop-color="#79a256"/></linearGradient>
+  <g id="pine"><path fill="#295b51" d="M0 1v-8l-11 3 6-10-4 1 6-9-4 1L0-39l7 18-4-1 6 9-4-1 6 10-10-3v8"/><path fill="#77994e" d="M0-38v12l-3 9 3-2-1 6-6 5 3-7-3 1 5-8-4 1z"/></g>
+  <g id="bush"><path fill="#365f40" d="M0 0q-6-10 5-12-2-9 7-9 3-11 15-5 17-4 16 9 12 4 6 17"/><path fill="#82a440" d="M0-5q-2-8 6-7-4-13 8-10 6-10 13-5 12-3 14 5l-11 3-4 7-4-5-5 9-6-4z"/></g>
+  <g id="wheel"><circle r="6.6" fill="#302f29"/><circle r="3.8" fill="#faf2cc"/><circle r="2.2" fill="#917555"/></g>
+  <g id="flowers"><path stroke="#59732c" d="M0 0l-3-9m5 11 4-7M3-1v-13"/><path fill="#ffda65" d="M-6-9l3-3 3 3-3 2zm9 4 3-3 3 3-3 2z"/><circle cx="3" cy="-13" r="3" fill="#fff7d6"/><circle cx="3" cy="-13" r="1.5" fill="#e19925"/></g>
+ </defs>
+ <path fill="url(#sky)" d="M0 0h360v154H0z"/>
+ <circle cx="263" cy="44" r="24" fill="#fff2bc"/>
+ <path fill="#fff9e3" d="M178 56q-17-6 12-6 0-12 15-11 4-13 19-10 6-18 29-15 11-17 26-9 12 2 17 22 22-7 27 10 13 0 14 10h33v9zm-21 14q3-7 27-5 9-6 24-3l44 6z"/>
+ <path fill="#9caf9e" d="M0 84l63-18 57 8 27-8 28 6 47-13 30 12 42-20 29 7 37-20v81H0"/>
+ <path fill="#628b7b" d="M0 65l38 9 34-4 84 24 82-21 19 2 53-12 50 7v54H0"/>
+ <path fill="#92b36b" d="M0 75q82 17 126 14c74-6 97 15 234-9v52H0"/>
+ <path fill="#477d5b" d="M0 53q51 16 119 37t241-18v48H0"/>
+ <use href="#pine" x="18" y="85"/><use href="#pine" x="39" y="96"/><use href="#pine" x="305" y="99"/><use href="#pine" x="354" y="92" transform="translate(-106 -27) scale(1.3)"/>
+ <path fill="url(#field)" d="M0 85q92 22 197 14t163-5v60H0"/>
+ <path fill="#eccc88" d="M-15 117q143 18 226 2l149-18v10Q140 159-15 130"/>
+ <path fill="#fff0ba" d="M-5 121q179 22 355-17l-63 16q-147 24-292 7"/>
+ <g transform="translate(240 104)">
+  <ellipse cx="6" cy="17" rx="45" ry="4" fill="#816739" opacity=".65"/>
+  <g stroke="#542f24" stroke-width="1.6" stroke-linejoin="round">
+   <path fill="#be492c" d="M-33 12v-15l6-16q14-6 34-2l14 13 13 4q5 4 3 16z"/>
+   <path fill="#f47d48" d="M-31-3l53-4 12 3L-31 1z" stroke="none"/>
+   <path fill="#fff1c9" d="M-29-17l1-4q22-6 37-2l2 4q-22-3-40 2"/>
+   <path fill="#38575a" d="M-25-15l13-1v9l-15 1zm17-1H6l10 8-24 1z"/>
+   <path d="M-6-15H5l7 5-11 1z" stroke="none" fill="#8ac2c4"/>
+   <path d="M-21-24v-4h23v4m-21-4v-7h12v7m2 0v-5h6v5" fill="#99633e"/>
+   <path d="M-34 10h73" stroke="#fff2c0" stroke-width="3"/><circle cx="33" cy="1" r="3.8" fill="#fff7d6"/>
+  </g>
+  <use href="#wheel" x="-19" y="12"/><use href="#wheel" x="22" y="12"/>
+ </g>
+ <use href="#bush" x="-9" y="110"/><use href="#bush" x="35" y="119"/><use href="#bush" x="319" y="105"/>
+ <path d="M0 140q78-8 157 0t203-19v33H0" fill="#739344"/>
+ <use href="#bush" x="-12" y="157"/><use href="#bush" x="282" y="156"/><use href="#bush" x="320" y="141"/>
+ <g><use href="#flowers" x="23" y="149"/><use href="#flowers" x="52" y="147"/><use href="#flowers" x="63" y="150"/><use href="#flowers" x="105" y="152"/><use href="#flowers" x="235" y="149"/><use href="#flowers" x="254" y="145"/><use href="#flowers" x="275" y="146"/><use href="#flowers" x="298" y="143"/><use href="#flowers" x="315" y="152"/><use href="#flowers" x="344" y="142"/></g>
+ <path d="M199 27q5-1 7 3 2-5 7-6m1 12q4-1 6 2 1-4 5-5" fill="none" stroke="#47605a" stroke-width="1.6"/>
+</svg>

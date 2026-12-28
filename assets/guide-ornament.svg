@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 60" fill="#f1cd85">
+ <defs>
+  <g id="twig">
+   <path d="M144 32Q84 45 27 23m46 12Q54 36 36 45m68-8Q86 28 75 17m50 18q-17 7-21 15" stroke="#e2b974" stroke-width="1.4" fill="none"/>
+   <path d="M42 29Q24 29 14 14q21 1 28 15m18 4Q47 29 44 12q14 5 16 21m-5 5Q44 51 24 48q10-10 31-10m22-4Q68 31 64 17q12 5 13 17m8 2Q75 49 58 50q8-13 27-14m21 1Q90 31 90 11q15 9 16 26m12 0q-14 9-32 11 11-10 32-11m8 0q-11-4-14-18 13 7 14 18"/>
+   <circle cx="72" cy="13" r="4"/><circle cx="81" cy="12" r="3.4"/><circle cx="80" cy="20" r="3"/>
+   <circle cx="102" cy="51" r="3"/><circle cx="110" cy="49" r="2.5"/>
+  </g>
+ </defs>
+ <use href="#twig"/><use href="#twig" transform="translate(320) scale(-1 1)"/>
+ <path d="M160 4Q162 29 176 30 162 33 160 55 158 33 144 30 158 29 160 4"/>
+ <circle cx="140" cy="30" r="2"/><circle cx="180" cy="30" r="2"/>
+</svg>

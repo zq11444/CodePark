@@ -13,7 +13,7 @@ import {
   GARAGE_X, GARAGE_Z, GARAGE_PAD_HALF_W, GARAGE_PAD_HALF_D, BOARD_BACK, BOARD_HALF_W, BOARD_CLEAR_HALF_D
 } from './showcase.js';
 import { streamTerrain, markCrossings } from './world.js';
-import { SIGNS, crossingDistance, fieldReserve, deepWoods, lakeDistance, villageWeight } from './regions.js';
+import { SIGNS, fieldReserve, deepWoods, lakeDistance, villageWeight } from './regions.js';
 import { forestFloor, trailDistance, EXTENT } from './forest-floor.js';
 import { buildRiverbank } from './riverbank.js';
 import { paintRiver } from './river.js';
@@ -58,8 +58,7 @@ const RIVER_SPEC = Object.freeze({
   blend: 5.0,
   bedY: -0.95,
   bankY: 0.30,
-  waterY: 0.04,
-  collisionRadius: 5.4
+  waterY: 0.04
 });
 
 // 河道波浪参数：中心峰值 0.04 + 0.160 + 0.055 + 0.025 = 0.28 < 岸顶 0.30；
@@ -917,7 +916,7 @@ function prepareRiver() {
   const visualCore = visualPoints.map((p) => ({ x: p.x, z: p.z }));
   const visualRowSpacing = visualLength / visualSegments;
 
-  // Continue the water, bed and bank collisions past the new driving limit.
+  // Continue the water and bed past the driving limit.
   const extensionRows = Math.max(1, Math.ceil(RIVER_VISUAL_EXTENSION / visualRowSpacing));
   const extendVisual = (end, inward, bendSign) => {
     let dx = end.x - inward.x;
@@ -978,6 +977,13 @@ function prepareTerrainField() {
     pads,
     river: riverPlan
   });
+}
+
+// Used only by the offline map painter in tools/atlas.html.
+export function atlasPlan() {
+  prepareRoadNetwork();
+  prepareRiver();
+  return { main: mainRoadPlan.samples, gravel: gravelRoadPlan.samples, river: riverPlan.visualSamples };
 }
 
 // Keep the Blender bake and the live terrain on the same metre grid and route.
@@ -1416,11 +1422,7 @@ function buildRiver(renderer) {
   riverWater.updateBank = buildRiverbank(scene, forest.heightAt, WORLD_SIZE, riverWater, seededRandom(0xbad5eed));
   updateRiverWater(getWindTime());
 
-  // Gaps only at the two raised crossings. Reserve half a car width at the shoulders.
-  for (let i = 0; i < samples.length; i++) {
-    if (crossingDistance(samples[i].x)<9) continue;
-    registerStaticPedestal(samples[i].x, samples[i].z, RIVER_SPEC.collisionRadius, 'river');
-  }
+  // Wheels sample the surface directly. Only physical posts and rails are solid.
   markCrossings(scene,forest,samples,registerStaticPedestal);
   return water;
 }

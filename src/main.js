@@ -1,4 +1,6 @@
 import { loadHamlet } from './countryside.js';
+import { createAtlas } from './atlas.js';
+import { createRiverDrive, waterDrag } from './river-drive.js';
 import { obstacleIndex } from './world.js';
 import { loadBlogSign } from './blog-sign.js';
 import { loadLantern } from './lantern.js';
@@ -191,6 +193,7 @@ let villageActive=false;
 // P2-1：尘土池只有 1 个 InstancedMesh / 1 个 draw call，材质复用 P0 风格化 shader。
 const dust = createDustPool(scene);
 const tracks = createTrackPool(scene);
+const riverDrive = createRiverDrive(scene, scene.getObjectByName('River_LowPoly'));
 
 // ------------------------------------------------------------
 // 4. 可切换车辆（vehicles.js 统一装配标准）
@@ -273,6 +276,7 @@ function shouldYieldDrivingKey(e) {
   return e.code === 'Space' && !!target.closest('button, a, [role="button"]');
 }
 window.addEventListener('keydown', (e) => {
+  if (document.getElementById('atlas').open) return;
   if (!handled.has(e.code) || shouldYieldDrivingKey(e)) return;
   if (!e.repeat) closeHudPanel();
   keys[e.code] = true;
@@ -365,7 +369,8 @@ function sampleTerrainPose(x, z, yaw) {
   for (const [lx, lz] of spec.wheelOffsets) {
     const wx = x + lx * c + lz * s;
     const wz = z - lx * s + lz * c;
-    const gy = getTerrainHeightAt(wx, wz);
+    const ground = getTerrainHeightAt(wx, wz);
+    const gy = riverDrive.sample(count, wx, wz, ground, spec.wheelRadius, lx);
     sum += gy;
     count++;
     if (lz > 0) { front += gy; frontN++; } else { rear += gy; rearN++; }
@@ -373,6 +378,7 @@ function sampleTerrainPose(x, z, yaw) {
     wheelbase = Math.max(wheelbase, Math.abs(lz));
     halfTrack = Math.max(halfTrack, Math.abs(lx));
   }
+  riverDrive.finish(spec.wheelRadius);
   if (!count) return { average: getTerrainHeightAt(x, z), pitch: 0, roll: 0 };
   const frontAvg = frontN ? front / frontN : sum / count;
   const rearAvg = rearN ? rear / rearN : sum / count;
@@ -1108,7 +1114,7 @@ function updateAudio() {
   const skid = braking && speedRatio > 0.12
     ? clamp(speedRatio * 0.9, 0, 1)
     : (speedRatio > 0.35 && hardSteer > 0.72 ? clamp((hardSteer - 0.72) * 2, 0, 0.5) : 0);
-  audio.playSkid(skid);
+  audio.playSkid(riverDrive.wet ? 0 : skid);
 }
 
 // ------------------------------------------------------------
@@ -1302,6 +1308,7 @@ function updateHud(dt) {
   hudTimer += dt;
   if (hudTimer < 0.08) return;
   hudTimer = 0;
+  atlas.update(car.position, heading);
   speedEl.textContent = String(Math.round(Math.abs(speed) * 3.6));
   gearEl.textContent = speed > 0.15 ? 'D' : speed < -0.15 ? 'R' : 'N';
   const gaugeRatio = Math.min(1, Math.abs(speed) / Math.max(1, drive.maxSpeed));
@@ -1693,6 +1700,17 @@ document.querySelector('#btnVehicleResume').addEventListener('click', () => {
 });
 updateVehicleHud();
 
+const atlas = createAtlas({ x:GARAGE_X, z:GARAGE_Z }, () => {
+  closeHudPanel();
+  clearDriveInputs();
+  speed = 0;
+  atlas.update(car.position, heading);
+  if (audio.ready) {
+    audio.setEngine(0, 0, false);
+    audio.playSkid(0);
+  }
+});
+
 window.addEventListener('keydown', (e) => {
   if (modalOpen) {
     if (e.code === 'Escape') { closePreview(); e.preventDefault(); }
@@ -1701,6 +1719,12 @@ window.addEventListener('keydown', (e) => {
     else if (e.code === 'KeyL') e.preventDefault();
     return;
   }
+  if (!vehiclePickerOpen && e.code === 'KeyM' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    if (!e.repeat) atlas.toggle();
+    e.preventDefault();
+    return;
+  }
+  if (atlas.open) return;
   if (vehiclePickerOpen) {
     if (e.code === 'Escape') {
       closeVehiclePicker();
@@ -1714,7 +1738,7 @@ window.addEventListener('keydown', (e) => {
     e.preventDefault();
     return;
   }
-  if (e.code === 'KeyM' && !e.repeat) {
+  if (e.code === 'KeyV' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) {
     audio.toggleMute();
     e.preventDefault();
     return;
@@ -1941,6 +1965,7 @@ function updateAchievement(dt) {
 // 8d. P2-2：一键重置（R 键）——车回起点、障碍复位、彩蛋可再次触发
 // ------------------------------------------------------------
 function resetWorld() {
+  riverDrive.reset();
   closeStationCard();
   exitShowcase();
   tracks.reset();
@@ -2018,6 +2043,7 @@ function updateDriving(dt) {
     speed += throttle * base * (opposing ? 2.2 : 1) * dt;
   }
   speed *= Math.exp(-drive.drag * dt);
+  speed = waterDrag(speed, riverDrive.wet, spec.wheelRadius, dt);
   if (brakingInput) speed *= Math.exp(-drive.brakeDamp * dt);
   speed = clamp(speed, -drive.maxReverse, drive.maxSpeed);
   if (Math.abs(speed) < 0.02) speed = 0;
@@ -2094,16 +2120,21 @@ function updateDriving(dt) {
   for (const pivot of frontPivots) pivot.rotation.y = steerAngle;
   const spinDelta = (speed / spec.wheelRadius) * dt;
   for (const spinner of spinners) spinner.rotation.x += spinDelta;
-  updateDrivingDust(dt, throttle, clamp(Math.abs(speed) / Math.max(1, drive.maxSpeed), 0, 1), effectiveAccel, brakingInput);
+  riverDrive.update(dt, speed, heading);
+  if (!riverDrive.wet) updateDrivingDust(dt, throttle, clamp(Math.abs(speed) / Math.max(1, drive.maxSpeed), 0, 1), effectiveAccel, brakingInput);
   tracks.sample({
     x: car.position.x, z: car.position.z, heading, speed,
-    onGrass: isOnGrass(car.position.x, car.position.z), wheelOffsets: spec.wheelOffsets,
+    onGrass: !riverDrive.wet && isOnGrass(car.position.x, car.position.z), wheelOffsets: spec.wheelOffsets,
     groundYAt: getTerrainHeightAt
   });
 }
 
 function animate() {
   const dt = Math.min(clock.getDelta(), 0.05);
+  if (atlas.open) {
+    requestAnimationFrame(animate);
+    return;
+  }
   frameDt = dt;
   updateDriving(dt);
   updateBlocks(dt);

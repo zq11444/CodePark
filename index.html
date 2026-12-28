@@ -6,6 +6,7 @@
     <title>CODEPARK · 3D 互动驾驶</title>
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%23162528'/%3E%3Crect x='10' y='14' width='44' height='12' rx='3' fill='%23f2e8d4'/%3E%3Crect x='10' y='34' width='28' height='10' rx='2' fill='%23ff6b3d'/%3E%3Ccircle cx='48' cy='42' r='8' fill='%23ffc168'/%3E%3C/svg%3E" />
     <link rel="stylesheet" href="./src/style.css" />
+    <link rel="stylesheet" href="./src/field-guide.css" />
 
     <!-- 原生 ES Module：通过 importmap 引入固定版本 Three.js，无需打包工具 -->
     <script type="importmap">
@@ -19,7 +20,7 @@
   <body>
     <main class="sr-only">
       <h1>CODEPARK · 3D 互动驾驶</h1>
-      <p>一个可以驾驶小车游览的低多边形园区。用左上角项目菜单选择一站，或把车开进停车框；到站后可以打开项目。键盘可用 WASD 或方向键驾驶、Space 刹车、L 车灯、T 昼夜、M 声音、G 换车。</p>
+      <p>一个可以驾驶小车游览的低多边形园区。用左上角项目菜单选择一站，或把车开进停车框；到站后可以打开项目。键盘可用 WASD 或方向键驾驶、Space 刹车、L 车灯、T 昼夜、M 地图、V 声音、G 换车。</p>
     </main>
     <canvas id="scene" role="img" aria-label="CODEPARK 3D 园区：低多边形公园里的公路、展板与红色小车"></canvas>
 
@@ -29,7 +30,7 @@
         <path fill="#fcf7df" d="M0 19 11 4l7 10 5-5 9 10Q20 15 0 19"/>
         <path fill="#a6ddbc" d="M0 21Q13 17 32 20L32 23Q22 19 0 24"/>
       </svg>
-      <b>CODEPARK</b><span>项目</span>
+      <b>CODEPARK</b><span>项目站</span>
       <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="m3 6 5 5 5-5" fill="none" stroke="currentColor" stroke-width="2"/></svg>
     </button>
     <section class="drawer" id="projects" popover aria-label="项目列表">
@@ -64,7 +65,7 @@
         <span class="mood-toggle__label">傍晚</span>
         <kbd>T</kbd>
       </button>
-      <button class="sound-toggle" id="btnSound" type="button" aria-label="静音 (M)" aria-pressed="false">
+      <button class="sound-toggle" id="btnSound" type="button" aria-label="静音 (V)" aria-pressed="false">
         <span class="sound-toggle__icon" aria-hidden="true">
           <svg viewBox="0 0 24 24" focusable="false">
             <path d="M4.4 9.4h2.8l4-3.4v12l-4-3.4H4.4z" />
@@ -73,7 +74,7 @@
           </svg>
         </span>
         <span class="sound-toggle__label">声音</span>
-        <kbd>M</kbd>
+        <kbd>V</kbd>
       </button>
     </div>
 
@@ -87,18 +88,65 @@
         <span>操作</span>
       </button>
     </div>
+    <button id="openMap" type="button" aria-label="打开园区地图" aria-haspopup="dialog" aria-keyshortcuts="M">
+      <canvas width="360" height="360" aria-hidden="true"></canvas>
+      <span class="north">N</span>
+    </button>
+    <button id="bearing" type="button" hidden aria-label="查看目的地"></button>
+    <dialog id="atlas" aria-labelledby="atlasTitle">
+      <div class="leaf leaf-map">
+        <section class="map-pane" aria-label="园区导览">
+          <div id="sheet">
+            <img src="./assets/atlas.webp" alt="北面是钟楼村，南面是山湖。沿内外环路或青岚山道游览，中部有车库和三座放映站。" draggable="false">
+          </div>
+          <div class="rose" aria-hidden="true">N</div>
+          <div class="scale" aria-hidden="true">100 m</div>
+          <div class="map-controls">
+            <button id="zoomOut" aria-label="缩小地图">−</button>
+            <button id="zoomIn" aria-label="放大地图">+</button>
+            <button id="locate" aria-label="定位车辆" title="定位车辆">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="7"/><path d="M12 1v5m0 12v5M1 12h5m12 0h5"/><circle cx="12" cy="12" r="2"/></svg>
+            </button>
+          </div>
+        </section>
+      </div>
+      <section class="leaf map-key">
+        <header>
+          <small>CODEPARK &nbsp; / &nbsp; FIELD GUIDE</small>
+          <h2 id="atlasTitle">山野漫游图</h2>
+          <button id="closeMap" autofocus aria-label="关闭地图，继续驾驶" title="继续驾驶">×</button>
+        </header>
+        <div class="map-tabs">
+          <button aria-pressed="true">沿途风景</button>
+          <button aria-pressed="false">营地与项目</button>
+        </div>
+        <div id="places"></div>
+        <footer><span>点选目的地，查看直线方向与距离</span><button id="clearPin" hidden>取消标记</button></footer>
+      </section>
+      <div class="flyleaf" aria-hidden="true"></div>
+      <div class="book-cover" aria-hidden="true">
+        <div class="cover-frame">
+          <small>CODEPARK</small>
+          <strong>山野漫游记</strong>
+          <div class="cover-view"></div>
+          <span>旅 行 手 册</span>
+          <i>Field Notes &nbsp; · &nbsp; No. 01</i>
+        </div>
+      </div>
+    </dialog>
     <section class="drawer" id="guide" popover aria-label="操作说明">
       <h2>驾驶指南</h2>
       <div class="hud__row--keyboard">
         <p>驾驶与转向 <kbd>WASD / 方向键</kbd></p>
         <p>刹车 <kbd>Space</kbd></p>
         <p>换车 <kbd>G</kbd></p>
-        <p>车灯 / 昼夜 / 声音 <kbd>L / T / M</kbd></p>
+        <p>翻开 / 合上地图 <kbd>M</kbd></p>
+        <p>车灯 / 昼夜 / 声音 <kbd>L / T / V</kbd></p>
         <p>查看项目 <kbd>E</kbd></p>
         <p>重置位置 <kbd>R</kbd></p>
       </div>
-      <div class="hud__row--touch">拖动左侧摇杆转向，按住右侧油门前进，按刹车减速。</div>
-      <small>从左上角选择项目，或直接开进停车框。</small>
+      <div class="hud__row--touch">拖动左侧摇杆转向，按住右侧油门前进，按刹车减速。<p>地图 / 声音 <kbd>M / V</kbd></p></div>
+      <small>点小地图选目的地，红色箭头指向车头。开进停车框即可查看项目。</small>
     </section>
 
     <!-- 触屏 / 窄屏虚拟摇杆：左转向 + 右油门刹车 + 交互 -->

@@ -20,6 +20,7 @@ const env = await import('../src/env.js');
 const { GLTFLoader } = await import('../vendor/examples/jsm/loaders/GLTFLoader.js');
 const { mountRoadModel, roadEdgeDistance } = await import('../src/road-model.js');
 const { mountLanterns } = await import('../src/lantern.js');
+const { createRiverDrive, surfaceSampler, waterDrag } = await import('../src/river-drive.js');
 hook.deregister();
 const paint = new Proxy({
   getImageData: () => ({ data: [] }),
@@ -46,6 +47,43 @@ const mesh = name => scene.getObjectByName(name);
 const main = mesh('MainRoad_Ribbon'), gravel = mesh('GravelRoad_Ribbon');
 const terrain = mesh('Terrain_Heightfield');
 const ground = terrainMeshSampler(terrain.geometry, env.GROUND_SIZE);
+
+test('river contact follows rendered waves and excludes dry crossings and bridge decks', () => {
+  const river = mesh('River_LowPoly');
+  const height = surfaceSampler(river.geometry);
+  const world = new THREE.Scene();
+  const drive = createRiverDrive(world, river);
+  const spray = world.getObjectByName('Wheel_Spray');
+  assert.equal(spray.count,0);
+  const points = river.geometry.attributes.position;
+  const middle = Math.floor(points.count/2);
+  const x = points.getX(middle), z = points.getZ(middle);
+  assert.ok(Math.abs(height(x,z)-points.getY(middle)) < 1e-5);
+  assert.equal(height(0,0),-Infinity);
+  for(const vehicle of VEHICLES) {
+    const r=vehicle.wheelRadius;
+    for(const [cx,cz,wet] of [[0,0,false],[360,-45,false],[-360,-31,false],
+        [160,-75,false],[-160,-65,false],[x,z,true]]) {
+      vehicle.wheelOffsets.forEach(([dx,dz],i)=>{
+        const u=cx+dx,v=cz+dz,g=env.getTerrainHeightAt(u,v);
+        const y=drive.sample(i,u,v,g,r,dx);
+        if(wet) assert.ok(y>=g && y>=height(u,v)-1.25*r);
+        else assert.equal(y,g);
+      });
+      drive.finish(r);
+      assert.equal(drive.wet>0,wet,vehicle.name+' at '+cx);
+    }
+    assert.ok(waterDrag(10,drive.wet,r,.05)<10);
+    assert.ok(waterDrag(-5,drive.wet,r,.05)>-5);
+    assert.equal(waterDrag(10,0,r,.05),10);
+    drive.update(.05,7,0);
+    assert.ok(spray.visible && spray.count>0);
+    assert.ok(river.material.userData.ripples.some(p=>p.z<1));
+    drive.reset();
+    assert.equal(spray.count,0);
+    assert.ok(river.material.userData.ripples.every(p=>p.z===1));
+  }
+});
 
 test('roadbed height and width interpolate between samples', () => {
   const field = createTerrainField({ roads: [{ samples: [

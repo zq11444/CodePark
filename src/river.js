@@ -26,6 +26,9 @@ const riverShader = /* glsl */`
 uniform sampler2D uBanks;
 uniform vec4 uBankBounds;
 uniform float uWaterLevel;
+#ifndef MOUNTAIN_LAKE
+  uniform vec4 uWheelRipples[12];
+#endif
 
 float riverHash(vec2 p) {
   vec3 q = fract(p.xyx * vec3(.1031,.103,.0973));
@@ -107,6 +110,21 @@ vec3 riverColor(vec3 lit, vec3 world, vec2 uv, vec3 mood, float t, float cloud, 
   float reflection = path * (.18 + .52*band + .33*curl);
   water = mix(water, light, clamp(reflection * (.32 + grazing), 0., .85));
   float shine = marks * (.47 + .82*path) + foam * .74;
+  #ifndef MOUNTAIN_LAKE
+    // Expanding rings travel with the surface, so there are no floating decals.
+    if(detail > .01 && depth > .01) {
+      for(int i=0;i<12;i++) {
+        vec4 ring=uWheelRipples[i];
+        if(ring.z>=1.) continue;
+        vec2 delta=world.xz-ring.xy-vec2(.42*ring.z,0.);
+        float radius=length(delta);
+        float crest=abs(radius-(.17+ring.z*1.92+.066*curl));
+        float gap=sin(dot(delta,vec2(7.,4.))+b*1.2)+curl;
+        float flecks=smoothstep(-.8,.55,gap);
+        shine+=(1.-smoothstep(.018,.095,crest))*ring.w*(1.-ring.z)*(.18+.84*flecks);
+      }
+    }
+  #endif
   water = mix(water, light, clamp(shine * detail * (1. - .48*mood.z),0.,1.));
   opacity = mix(opacity + .135, .72, shallow) + .22 * min(1., foam + marks) * detail;
   opacity = min(1.,opacity);
@@ -117,6 +135,7 @@ vec3 riverColor(vec3 lit, vec3 world, vec2 uv, vec3 mood, float t, float cloud, 
 export function paintRiver(material, heightAt, size, samples, radius, level=0, center=0) {
   const { map, bounds } = bankMap(heightAt, size, samples, radius, level, center);
   material.defines.PAINT_RIVER = 1;
+  if(!level) material.userData.ripples=Array.from({length:12},()=>new THREE.Vector4(0,0,1,0));
   if(level) material.defines.MOUNTAIN_LAKE = 1;
   material.defines.USE_UV = 1;
   const compile = material.onBeforeCompile;
@@ -124,6 +143,7 @@ export function paintRiver(material, heightAt, size, samples, radius, level=0, c
   material.onBeforeCompile = shader => {
     compile(shader);
     shader.uniforms.uWaterLevel = { value: level };
+    if(!level) shader.uniforms.uWheelRipples = { value: material.userData.ripples };
     shader.uniforms.uBanks = { value: map };
     shader.uniforms.uBankBounds = { value: bounds };
     shader.fragmentShader = shader.fragmentShader.replace('#include <common>', '#include <common>\n' + riverShader);
