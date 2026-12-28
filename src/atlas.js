@@ -271,7 +271,7 @@ export function createAtlas(garage, onPause) {
   };
   sheet.onlostpointercapture = () => { drag = null; };
 
-  // Reveal the stationary print between two traveling paper rolls.
+  // Keep the map still while the curled paper edges move apart.
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
   let turns = [], opening = false;
   function settle() {
@@ -289,7 +289,7 @@ export function createAtlas(garage, onPause) {
     if (reduced.matches || !dialog.animate) return settle();
     if (!turns.length) {
       dialog.classList.add('rolling');
-      const duration = 830;
+      const duration = 960;
       function motion(el, frames) {
         const anim = el.animate(frames,{duration,fill:'both',easing:'cubic-bezier(.38,.04,.2,1)'});
         anim.pause();
@@ -299,9 +299,9 @@ export function createAtlas(garage, onPause) {
       motion(chart,[{clipPath:'inset(0 50%)'},{clipPath:'inset(0 0%)'}]);
       for (const edge of ['left','right']) {
         motion($('.roll.'+edge),[
-          {[edge]:'50%',scale:'1 1'},
-          {[edge]:'5%',scale:'.7 1',offset:.9},
-          {[edge]:'0%',scale:'0 1'}
+          {[edge]:'50%',scale:'1 1',backgroundPosition:'center, 10% center'},
+          {[edge]:'8%',scale:'.76 1',backgroundPosition:'center, 74% center',offset:.84},
+          {[edge]:'0%',scale:'0 1',backgroundPosition:'center, 90% center'}
         ]);
       }
       turns[0].onfinish = () => {
