@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 800" preserveAspectRatio="none">
+ <defs>
+  <linearGradient id="meadow" x2="0" y2="1">
+   <stop stop-color="#87b9ab" stop-opacity="0"/><stop offset=".34" stop-color="#89b9aa"/>
+   <stop offset=".6" stop-color="#fff1bc"/><stop offset=".62" stop-color="#aab663"/>
+   <stop offset="1" stop-color="#507b4c"/>
+  </linearGradient>
+  <radialGradient id="wash"><stop offset=".56" stop-color="white"/><stop offset="1" stop-color="white" stop-opacity="0"/></radialGradient>
+  <mask id="fade"><ellipse fill="url(#wash)" cx="201" cy="564" rx="203" ry="196"/></mask>
+  <g id="cloud">
+   <path fill="#fff7d7" d="M0 0q3-9 22-7 1-11 18-9 4-20 26-15 14-46 48-27 10 3 14 20 20-2 23 17 17-3 22 11 30-1 33 7L130 1Z"/>
+   <path fill="#d7ca95" d="M7 0q24-7 36-6 6-8 22-6 7-13 28-11-2 9 16 11 20-15 37-3L121-6l63 4Z"/>
+  </g>
+  <g id="bird" fill="none" stroke="#575436" stroke-width="2.7" stroke-linecap="round">
+   <path d="M0 0q10-4 16 5 2-10 13-12"/>
+  </g>
+  <g id="tree">
+   <path fill="#375f48" d="M-3 0v-14l-21 5 11-17-7 2 12-23-7 3L0-83l14 38-7-2 13 24-7-4 13 18-23-5V0"/>
+   <path fill="#779549" d="M0-77v20l-4 5 3 1-8 14 8-5v9l-10 12 2-8-8 5 10-16-5 1Z"/>
+  </g>
+  <g id="bloom">
+   <path stroke="#436140" stroke-width="2" fill="none" d="M0 29Q0 8-8 0M1 23Q-1 10 9 7"/>
+   <path fill="#ffefd0" d="M-8-2q-6-10-6 1-7 2 2 5 2 10 6 1 9 1 3-5 1-8-5-2"/>
+   <circle cx="-9" cy="1" r="3" fill="#d88221"/><circle cx="9" cy="7" r="4" fill="#fff18a"/>
+  </g>
+ </defs>
+ <g mask="url(#fade)">
+  <rect width="410" height="770" fill="url(#meadow)"/>
+  <use href="#cloud" x="75" y="429"/><use href="#cloud" x="-94" y="477"/>
+  <path fill="#87a587" d="M0 491l78-48 46 18 36-9 45-51 78 42 69-23v135H0"/>
+  <path fill="#547f68" d="M0 465q90 28 157 36t156-41v90H0"/>
+  <path fill="#b6bf5c" d="M0 568q100-84 304-39v145H0"/>
+  <use href="#tree" x="82" y="537"/><use href="#tree" transform="translate(105 536) scale(.6)"/>
+  <use href="#tree" transform="translate(41 557) scale(1.65)"/>
+  <path fill="#8ea24e" d="M0 558q88 43 352-14v174H0"/>
+  <path fill="#f5d58e" d="M253 523Q63 542 199 560T38 637l-40-23q328-42 187-52t68-39"/>
+  <g transform="translate(145 594) rotate(-6)" stroke="#513d26" stroke-width="2.6" stroke-linejoin="round">
+   <ellipse rx="81" ry="8" cy="17" fill="#74532a" opacity=".55" stroke="none"/>
+   <rect x="-55" y="-57" width="48" height="17" rx="3" fill="#b5753d"/>
+   <path d="M-43-57v16m23-16v16M-60-49v8h73v-8" fill="none"/>
+   <path fill="#c34a2d" d="M-62 8v-43q1-11 17-10h65q12 0 17 9l12 22 14 6q7 3 4 18H-60Z"/>
+   <path fill="#fff1bc" d="M-62-11v-24q1-11 17-10h65q12 0 17 9l12 22 12 5Z"/>
+   <path fill="#355755" d="M-54-35h19v16h-19zm26 0h19v16h-19zm26 0h19v16H-2zm26 0h7l11 17H24Z"/>
+   <path stroke="#a8d1bd" d="M-51-23l9-10m17 8 8-8M2-23l8-10m15 10 6-6"/>
+   <path stroke="#ffe29e" d="M-65 7H69"/>
+   <circle cx="-37" cy="9" r="12" fill="#37382d"/><circle cx="41" cy="9" r="12" fill="#37382d"/>
+   <circle cx="-37" cy="9" r="6" fill="#ffe2a1"/><circle cx="41" cy="9" r="6" fill="#ffe2a1"/>
+   <circle cx="61" cy="-2" r="5" fill="#fffadc"/>
+  </g>
+  <path fill="#5b803f" d="M0 589q111 71 341 1v128H0Z"/>
+  <use href="#bloom" x="50" y="617"/><use href="#bloom" x="72" y="639"/>
+  <use href="#bloom" x="117" y="632"/><use href="#bloom" x="139" y="658"/>
+  <use href="#bloom" x="183" y="628"/><use href="#bloom" x="204" y="651"/>
+  <use href="#bloom" x="241" y="619"/><use href="#bloom" x="261" y="643"/>
+ </g>
+ <use href="#bird" x="94" y="320"/><use href="#bird" x="138" y="288"/><use href="#bird" x="147" y="337"/>
+ <ellipse cx="987" cy="265" rx="207" ry="237" fill="url(#wash)" opacity=".3"/>
+ <use href="#cloud" x="945" y="216" opacity=".74"/>
+ <g transform="translate(1042 228) rotate(9)" stroke="#80502f" stroke-width="1.8">
+  <path d="M-17 51l9 28H8l9-28" fill="none"/>
+  <path fill="#a36a39" d="M-10 75H10L8 88H-8Z"/>
+  <path fill="#d25b36" d="M-14 60C-25 41-59 22-59-16a59 59 0 0 1 118 0C59 22 25 41 14 60Z"/>
+  <path fill="#fff0b4" d="M-11 60C-37 17-55-63-6-75-25-59-8 35-4 60ZM11 60C37 17 55-63 6-75 25-59 8 35 4 60Z"/>
+  <path fill="#2f7563" d="M-58-9Q0 14 58-9l-3 15Q0 28-55 6Z"/>
+  <path fill="#fada81" d="M-9 6l9-9 9 9-9 9Z"/>
+  <path fill="#ffcf87" d="M-16 55H16v7h-32Z"/>
+ </g>
+ <use href="#cloud" x="875" y="343" opacity=".83"/>
+ <use href="#bird" x="1090" y="385"/><use href="#bird" x="1048" y="411"/>
+</svg>

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { project, distance, bearing, viewOrigin, CAMP_CENTER } from '../src/atlas.js';
+import { project, distance, bearing, viewOrigin, cardPosition, CAMP_CENTER } from '../src/atlas.js';
 import { VILLAGE, LAKE } from '../src/regions.js';
 import { WORLD_SIZE, PLAY_LIMIT } from '../src/terrain.js';
 import { TIMELINE_NODES } from '../src/projects.js';
@@ -49,4 +49,30 @@ test('camp view keeps all three stops in bounds and the field guide has a baked 
   }
   const atlas = readFileSync(new URL('../assets/atlas.webp',import.meta.url));
   assert.equal(atlas.toString('ascii',8,12),'WEBP');
+});
+
+test('a wide sheet centers the square artwork and clamps both edges when enlarged', () => {
+  assert.deepEqual(viewOrigin([0.5,0.5],1,1.5),[0.25,0]);
+  assert.deepEqual(viewOrigin([0,0],4,1.5),[0,0]);
+  assert.deepEqual(viewOrigin([1,1],4,1.5),[-2.5,-3]);
+  const point = project(CAMP_CENTER);
+  const origin = viewOrigin(point,8,1.5);
+  assert.deepEqual(origin.map((n,i) => n+8*point[i]),[.75,.5]);
+});
+
+test('place cards favor the largest usable side and stay inside the paper', () => {
+  const card = {width:194,height:140};
+  for (const [width,height,x,y,side] of [
+    [980,650,100,340,'right'], [980,650,900,315,'left'],
+    [350,445,180,50,'bottom'], [350,445,25,400,'top'],
+    [350,445,320,400,'top'], [350,445,177,220,'bottom']
+  ]) {
+    const rect = {left:x-33,right:x+33,top:y-16,bottom:y+16};
+    const pos = cardPosition(rect,card,{width,height});
+    assert.equal(pos.side,side);
+    assert.ok(pos.x>=8 && pos.x+card.width<=width-8);
+    assert.ok(pos.y>=8 && pos.y+card.height<=height-8);
+    assert.ok(pos.x>rect.right || pos.x+card.width<rect.left ||
+      pos.y>rect.bottom || pos.y+card.height<rect.top);
+  }
 });

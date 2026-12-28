@@ -94,13 +94,25 @@
     </button>
     <button id="bearing" type="button" hidden aria-label="查看目的地"></button>
     <dialog id="atlas" aria-labelledby="atlasTitle">
-      <div class="leaf leaf-map">
+      <div class="chart">
+        <header>
+          <small>CODEPARK</small>
+          <h2 id="atlasTitle">山野漫游图</h2>
+        </header>
+        <button id="closeMap" autofocus aria-label="关闭地图，继续驾驶" title="继续驾驶">×</button>
         <section class="map-pane" aria-label="园区导览">
           <div id="sheet">
             <img src="./assets/atlas.webp" alt="北面是钟楼村，南面是山湖。沿内外环路或青岚山道游览，中部有车库和三座放映站。" draggable="false">
           </div>
           <div class="rose" aria-hidden="true">N</div>
           <div class="scale" aria-hidden="true">100 m</div>
+        </section>
+        <footer>
+          <div class="map-tabs">
+            <button id="overview">全景</button>
+            <button id="campView">放映营地</button>
+          </div>
+          <button id="clearPin" hidden>取消追踪</button>
           <div class="map-controls">
             <button id="zoomOut" aria-label="缩小地图">−</button>
             <button id="zoomIn" aria-label="放大地图">+</button>
@@ -108,31 +120,19 @@
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="7"/><path d="M12 1v5m0 12v5M1 12h5m12 0h5"/><circle cx="12" cy="12" r="2"/></svg>
             </button>
           </div>
-        </section>
+        </footer>
+        <aside id="placeInfo" hidden aria-labelledby="placeName">
+          <strong id="placeName"></strong>
+          <small id="placeDistance"></small>
+          <p></p>
+          <div>
+            <button id="enterCamp" hidden>查看各站</button>
+            <button id="trackPlace">追踪</button>
+          </div>
+        </aside>
       </div>
-      <section class="leaf map-key">
-        <header>
-          <small>CODEPARK &nbsp; / &nbsp; FIELD GUIDE</small>
-          <h2 id="atlasTitle">山野漫游图</h2>
-          <button id="closeMap" autofocus aria-label="关闭地图，继续驾驶" title="继续驾驶">×</button>
-        </header>
-        <div class="map-tabs">
-          <button aria-pressed="true">沿途风景</button>
-          <button aria-pressed="false">营地与项目</button>
-        </div>
-        <div id="places"></div>
-        <footer><span>点选目的地，查看直线方向与距离</span><button id="clearPin" hidden>取消标记</button></footer>
-      </section>
-      <div class="flyleaf" aria-hidden="true"></div>
-      <div class="book-cover" aria-hidden="true">
-        <div class="cover-frame">
-          <small>CODEPARK</small>
-          <strong>山野漫游记</strong>
-          <div class="cover-view"></div>
-          <span>旅 行 手 册</span>
-          <i>Field Notes &nbsp; · &nbsp; No. 01</i>
-        </div>
-      </div>
+      <div class="roll left" aria-hidden="true"></div>
+      <div class="roll right" aria-hidden="true"></div>
     </dialog>
     <section class="drawer" id="guide" popover aria-label="操作说明">
       <h2>驾驶指南</h2>
@@ -140,13 +140,13 @@
         <p>驾驶与转向 <kbd>WASD / 方向键</kbd></p>
         <p>刹车 <kbd>Space</kbd></p>
         <p>换车 <kbd>G</kbd></p>
-        <p>翻开 / 合上地图 <kbd>M</kbd></p>
+        <p>展开 / 收起地图 <kbd>M</kbd></p>
         <p>车灯 / 昼夜 / 声音 <kbd>L / T / V</kbd></p>
         <p>查看项目 <kbd>E</kbd></p>
         <p>重置位置 <kbd>R</kbd></p>
       </div>
       <div class="hud__row--touch">拖动左侧摇杆转向，按住右侧油门前进，按刹车减速。<p>地图 / 声音 <kbd>M / V</kbd></p></div>
-      <small>点小地图选目的地，红色箭头指向车头。开进停车框即可查看项目。</small>
+      <small>点小地图追踪目的地，红色箭头指向车头。开进停车框即可查看项目。</small>
     </section>
 
     <!-- 触屏 / 窄屏虚拟摇杆：左转向 + 右油门刹车 + 交互 -->
