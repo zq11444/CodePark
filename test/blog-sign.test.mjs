@@ -28,6 +28,7 @@ test('blog sign keeps the full 16:10 preview upright and faces the parking bay',
   const lamp = mountBlogSign(asset, blog, group, material);
   assert.equal(lamp, group.getObjectByName('Blog_Lantern').material);
   assert.ok(group.getObjectByName('Blog_Fittings').isMesh);
+  assert.equal(group.getObjectByName('Blog_Cabinet').material.map, null);
   assert.equal(group.getObjectByName('Blog_Canvas').material.side, THREE.DoubleSide);
   assert.ok(!scene.children.some(part => /Garden|Grass|Flower|Meadow|Hills/i.test(part.name)));
   const screen = group.getObjectByName('Blog_Screen');
@@ -75,6 +76,35 @@ test('each station shares the structure but has its own matching title, caption 
   for (const group of groups.slice(1)) {
     assert.equal(group.getObjectByName('Blog_Roof').geometry, groups[0].getObjectByName('Blog_Roof').geometry);
     assert.notEqual(group.getObjectByName('Blog_Screen').material, groups[0].getObjectByName('Blog_Screen').material);
+  }
+});
+
+test('coach detail atlas preserves each station colour and stays off the lettering and screen', () => {
+  const detail = new THREE.Texture();
+  for (const [i, node] of TIMELINE_NODES.entries()) {
+    const group = new THREE.Group();
+    const poster = new THREE.Texture();
+    assert.ok(mountBlogSign({ scene, detail }, node, group, new THREE.MeshBasicMaterial({ map: poster })));
+    const part = name => group.getObjectByName('Blog_' + name);
+    for (const name of ['Cabinet', 'Trim', 'Roof', 'Fittings', 'Chassis', 'Paint', 'Canvas']) {
+      const { geometry, material } = part(name);
+      assert.equal(geometry.attributes.uv.count, geometry.attributes.position.count);
+      assert.equal(material.map, detail);
+      assert.equal(material.vertexColors, name !== 'Paint');
+    }
+    const title = part('Name' + i);
+    for (const [name, key] of [['Paint', 'enamel'], ['Canvas', 'stripe']]) {
+      const base = new THREE.Color('#' + title.userData[key]);
+      assert.ok(part(name).material.color.equals(base.multiplyScalar(2)));
+    }
+    assert.equal(part('Screen').material.map, poster);
+    assert.equal(title.material.map, null);
+    assert.equal(part('Caption' + i).material.map, null);
+    for (const name of ['Joinery', 'TravelTrim']) {
+      assert.ok(part(name).geometry.attributes.color);
+      assert.equal(part(name).material.vertexColors, true);
+      assert.equal(part(name).material.side, THREE.DoubleSide);
+    }
   }
 });
 

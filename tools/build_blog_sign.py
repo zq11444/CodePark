@@ -4,6 +4,7 @@ from pathlib import Path
 from math import pi, cos, sin
 import sys
 import bpy
+import numpy as np
 from mathutils import Vector
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -406,12 +407,96 @@ def build():
     bpy.ops.wm.save_as_mainfile(filepath=str(SOURCE), compress=True)
 
 
-if __name__ == "__main__":
-    if "--export-only" not in sys.argv:
-        build()
+def bake_details(parts):
+    """Bake pigment variation once, without baking a station colour or sunlight."""
     bpy.ops.object.select_all(action="DESELECT")
-    for obj in bpy.data.collections["CodePark Blog"].objects:
+    for obj in parts:
+        obj.select_set(True)
+        obj.data.uv_layers.new(name="CoachDetail")
+    bpy.context.view_layer.objects.active = parts[0]
+    bpy.ops.object.mode_set(mode="EDIT")
+    bpy.ops.mesh.select_all(action="SELECT")
+    bpy.ops.uv.smart_project(island_margin=.0017, margin_method="FRACTION",
+                             rotate_method="AXIS_ALIGNED", angle_limit=1.15)
+    bpy.ops.object.mode_set(mode="OBJECT")
+
+    # Reserve the lower strip for the hand-painted sky. All panes share the
+    # same illustration, with independent coordinates across each windscreen.
+    sky = bpy.data.images["Coach | reflected summer sky"]
+    w, h = sky.size
+    size = 2048
+    pad = 8
+    bottom = (h + 2 * pad) / size
+    atlas = bpy.data.images.new("Coach detail", width=size, height=size, alpha=False)
+    atlas.colorspace_settings.name = "Non-Color"
+    atlas.generated_color = (.5, .5, .5, 1)
+    for obj in parts:
+        obj["coachDetail"] = True
+        for point in obj.data.uv_layers.active.data:
+            point.uv.y = bottom + (1 - bottom) * point.uv.y
+        tree = obj.active_material.node_tree
+        # The multiply node immediately downstream of the noise ramp contains
+        # the paint wash. Neutralise its base, including any station tint.
+        ramp = next(n for n in tree.nodes if n.type == "VALTORGB")
+        wash = ramp.outputs["Color"].links[0].to_node
+        tree.links.remove(wash.inputs[1].links[0])
+        wash.inputs[1].default_value = (.5, .5, .5, 1)
+        emission = tree.nodes.new("ShaderNodeEmission")
+        tree.links.new(wash.outputs[0], emission.inputs["Color"])
+        tree.links.new(emission.outputs[0], tree.nodes.get("Material Output").inputs["Surface"])
+        target = tree.nodes.new("ShaderNodeTexImage")
+        target.image = atlas
+        tree.nodes.active = target
+    scene = bpy.context.scene
+    scene.render.engine = "CYCLES"
+    scene.cycles.samples = 1
+    scene.cycles.use_denoising = False
+    if "FINISHED" not in bpy.ops.object.bake(type="EMIT", use_clear=False, margin=3, margin_type="EXTEND"):
+        raise RuntimeError("Coach material bake failed")
+
+    # A blue-grey base keeps windows readable if the detail map is unavailable.
+    tint = (.26, .42, .54)
+    for obj in parts:
+        mesh = obj.data
+        mask = mesh.attributes["Window mask"].data
+        coords = mesh.attributes["Sky coordinates"].data
+        uv = mesh.uv_layers.active.data
+        enamel = mesh.color_attributes["Enamel"].data
+        for loop in mesh.loops:
+            i = loop.vertex_index
+            if mask[i].value > .5:
+                u, v, _ = coords[i].vector
+                uv[loop.index].uv = ((pad + u*w)/size, (pad + v*h)/size)
+                enamel[i].color = (*tint, 1)
+    pixels = np.empty((size, size, 4), dtype=np.float32)
+    atlas.pixels.foreach_get(pixels.ravel())
+    reflection = np.empty((h, w, 4), dtype=np.float32)
+    sky.pixels.foreach_get(reflection.ravel())
+    reflection[:, :, :3] *= .5 / np.array(tint)
+    pixels[:h + 2*pad, :w + 2*pad] = np.pad(reflection, ((pad, pad), (pad, pad), (0, 0)), mode="edge")
+    atlas.pixels.foreach_set(pixels.ravel())
+    atlas.filepath_raw = str(GLB.with_name("coach-detail.jpg"))
+    atlas.file_format = "JPEG"
+    atlas.save(quality=92)
+
+
+if __name__ == "__main__":
+    if not bpy.data.filepath:
+        if SOURCE.exists():
+            bpy.ops.wm.open_mainfile(filepath=str(SOURCE))
+        elif "--export-only" in sys.argv:
+            raise FileNotFoundError(SOURCE)
+        else:
+            build()
+    objects = bpy.data.collections["CodePark Blog"].objects
+    if "Blog_Joinery" in objects:
+        bake_details([objects["Blog_" + key] for key in
+                      ("Cabinet", "Trim", "Chassis", "Fittings", "Roof", "Paint", "Canvas")])
+    bpy.ops.object.select_all(action="DESELECT")
+    for obj in objects:
         if obj.name.startswith(("Blog_Name", "Blog_Caption")):
+            obj.hide_set(False)
+            obj.hide_render = False
             obj.location.x = 0
         obj.select_set(True)
     result = bpy.ops.export_scene.gltf(

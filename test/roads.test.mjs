@@ -19,6 +19,7 @@ const hook = registerHooks({
 const env = await import('../src/env.js');
 const { GLTFLoader } = await import('../vendor/examples/jsm/loaders/GLTFLoader.js');
 const { mountRoadModel, roadEdgeDistance } = await import('../src/road-model.js');
+const { mountLanterns } = await import('../src/lantern.js');
 hook.deregister();
 const paint = new Proxy({
   getImageData: () => ({ data: [] }),
@@ -273,6 +274,8 @@ test('Blender lanterns keep the fallback light centres, ground contact and mood 
   assert.deepEqual(posts, fallback);
   assert.equal(posts.length, 10);
   assert.ok(frames.isInstancedMesh && glass.isInstancedMesh);
+  assert.equal(frames.material.map, null);
+  assert.equal(frames.material.color.r, 1);
   assert.equal(frames.count, posts.length);
   assert.equal(glass.count, posts.length);
   const heads = env.getStreetlightHeads();
@@ -290,4 +293,27 @@ test('Blender lanterns keep the fallback light centres, ground contact and mood 
     env.setStreetlightMood(mood);
     assert.equal(glass.material.emissiveIntensity, intensity);
   }
+});
+
+test('the illustrated lantern shares one frame atlas and keeps the lens separate', async () => {
+  const bytes = readFileSync(new URL('../assets/environment/codepark-lantern.glb', import.meta.url));
+  const { scene: lantern } = await new GLTFLoader().parseAsync(Uint8Array.from(bytes).buffer, '');
+  assert.deepEqual(lantern.children.map(o => o.name).sort(), ['Lantern_Frame', 'Lantern_Glass']);
+  const frame = lantern.getObjectByName('Lantern_Frame');
+  const { position, uv } = frame.geometry.attributes;
+  assert.equal(uv.count, position.count);
+  // The GLB flips V. Metal and wood occupy the upper half, ivy the lower half.
+  const v = Array.from({ length: uv.count }, (_, i) => uv.getY(i));
+  assert.ok(v.some(y => y < .45) && v.some(y => y > .55 && y < .95));
+  const atlas = new THREE.Texture();
+  frame.material.map = atlas;
+  const scene = new THREE.Scene();
+  const spot = { x: 0, y: 0, z: 0, nx: 0, nz: -1, side: 1 };
+  const { lensMat } = mountLanterns(scene, lantern, [spot], []);
+  const material = scene.getObjectByName('Streetlight_Frames').material;
+  assert.equal(scene.children.length, 2);
+  assert.equal(material.map, atlas);
+  assert.equal(material.color.r, 2);
+  assert.equal(material.side, THREE.DoubleSide);
+  assert.equal(lensMat.map, null);
 });

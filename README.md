@@ -55,7 +55,9 @@ node --test "test/*.test.mjs"
 
 全线共用[路灯原稿](resources/lamps/codepark-lantern.blend)与[游戏模型](assets/environment/codepark-lantern.glb)。柱脚位于原点，横梁沿 Blender 的 −Y 轴指向道路。保留 `Lantern_Frame` 和 `Lantern_Glass` 两个网格及顶点色。游戏根据玻璃包围盒的中心定位灯光，玻璃以外的零件请放在灯架网格中。
 
-编辑并保存原稿后，在项目根目录导出并检查灯位。
+灯架的四个材质槽依次为金属、橡木、枝条与花心、花叶。编辑时请保留 `Fibre` 木纹属性、`Illustration` UV 和内嵌花叶图集。导出脚本会把木纹、金属和花叶合入一张[线性细节贴图](assets/environment/lantern-detail.png)，供所有路灯共用。预览场景不参与导出。
+
+编辑并保存原稿后，在项目根目录导出并检查灯位。请一起更新 GLB 和细节贴图。
 
 ```powershell
 blender --background resources/lamps/codepark-lantern.blend --python-exit-code 1 --python tools/build_lantern.py -- --export-only

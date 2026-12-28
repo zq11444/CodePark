@@ -67,13 +67,39 @@ test('garage collision footprints leave a clear path through both entrances for 
 test('the cottage has two-sided vines and overhead fixtures clear the tallest car', () => {
   assert.equal(get('Garden').material.side, THREE.DoubleSide);
   assert.equal(get('Garden').material.userData.driverFocus, get('Canopy').material.userData.driverFocus);
-  for (const key of ['Tower', 'Wrench', 'Garden', 'Lamps']) {
+  for (const key of ['Tower', 'Wrench', 'Garden', 'Lamps', 'Vane', 'Mast', 'Loft',
+    'LoftGlass', 'Gutters', 'Portico', 'Lenses', 'Awning', 'Forecourt', 'Bicycle',
+    'Plaque', 'Patina', 'Ridge']) {
     const mesh = get(key);
+    assert.equal(mesh.material.userData.driverFocus, get('Canopy').material.userData.driverFocus, key);
     const points = mesh.geometry.attributes.position;
     for (let i = 0; i < points.count; i++) {
       if (Math.abs(points.getX(i)) <= 3.2) assert.ok(points.getY(i) > 3.8, key);
     }
   }
+});
+
+test('summer garage uses the illustrated ivy and baked wood grain without the preview scenery', () => {
+  const copy = model.clone();
+  const ivy = new THREE.Texture();
+  const paint = new THREE.Texture();
+  mountGarageModel({ ...ctx, scene: new THREE.Scene(), garageModel: { scene: copy, ivy, paint },
+    registerStaticBox() {} }, 0, 0);
+  const part = name => copy.getObjectByName('Garage_' + name);
+  assert.ok(copy.children.every(o => o.isMesh && o.name.startsWith('Garage_')));
+  for (const key of ['Garden', 'Booth', 'Columns', 'Canopy', 'Portico']) {
+    const { geometry, material } = part(key);
+    assert.equal(geometry.attributes.uv.count, geometry.attributes.position.count);
+    assert.equal(material.map, key === 'Garden' ? ivy : paint);
+    assert.equal(material.color.r, 2);
+    assert.equal(get(key).material.map, null);
+    assert.equal(get(key).material.color.r, 1);
+  }
+  assert.equal(part('Patina').castShadow, false);
+  assert.ok(part('Patina').material.polygonOffset);
+  assert.equal(part('Vane').material.side, THREE.DoubleSide);
+  assert.equal(part('Lenses').material, part('Lamps').material);
+  assert.equal(part('LoftGlass').material, part('Amber').material);
 });
 
 test('canopy fixtures light the bay and changing the mood reuses the sign materials', () => {
