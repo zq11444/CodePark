@@ -209,6 +209,26 @@ function checkTrailExit(world) {
   }
 }
 
+test('the final bend turns in one direction and straightens before the gravel loop', () => {
+  const station = TIMELINE_NODES.at(-1);
+  const bend = env.roadSamples.filter(([, z]) => z >= station.roadZ - 10.5);
+  let heading, halfWidth = Infinity;
+  for (let i = 1; i < bend.length; i++) {
+    const [x, z] = bend[i], [px, pz] = bend[i - 1];
+    const angle = Math.atan2(x - px, z - pz);
+    if (heading !== undefined) {
+      const turn = angle - heading;
+      assert.ok(turn >= -1e-5, 'reverse bend at z=' + z);
+      assert.ok(turn / Math.hypot(x - px, z - pz) < .08, 'tight kink at z=' + z);
+    }
+    heading = angle;
+    const road = env.getRoadInfoAt(x, z);
+    assert.ok(road.onRoad && road.sample.halfWidth <= halfWidth + 1e-5);
+    halfWidth = road.sample.halfWidth;
+  }
+  assert.equal(heading, 0);
+});
+
 test('wheel heights match independent vertical ray hits on asphalt, gravel and pads', () => {
   checkWheelHeights([terrain, main, gravel, mesh('ReservedGaragePad')]);
   checkTrailExit(scene);

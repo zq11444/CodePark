@@ -582,16 +582,24 @@ const FRAG_BODY = /* glsl */`
       vec2 q = vStylWorldPos.xz;
       float wash = texture2D(uCoverage, q * vec2(.205,.145)).r;
       float grit = texture2D(uCoverage, mat2(.43,.32,-.32,.43) * q + wash * .052).r;
-      float grain = .62 * wash + .38 * grit;
-      float across = abs(exitXZ.x - .16 * pow(clamp(-exitXZ.y,0.,2.), 2.));
-      float track = 1. - smoothstep(.08, .43, abs(across - .98 + .09 * wash));
-      float worn = exitXZ.y + .85 * (grain - .5) + .38 * smoothstep(1.7,2.6,across) - .23 * track;
-      mouth = smoothstep(-1.9, .65, worn) * (1. - smoothstep(4., 8., exitXZ.y));
+      float chips = texture2D(uCoverage, q * vec2(1.63,1.29) + grit * .08).r;
+      float grain = .5 * wash + .32 * grit + .18 * chips;
+      float bend = clamp(-exitXZ.y, 0., 2.);
+      float across = abs(exitXZ.x - .13 * bend * bend);
+      float track = 1. - smoothstep(.08, .41, abs(across - .98 + .085 * wash));
+      // Broken asphalt, with scraps of tar left in the compacted aggregate.
+      float edge = exitXZ.y + .09 * exitXZ.x + .36 * smoothstep(1.6,2.65,across) - .23 * track;
+      float worn = edge + 1.08 * (grain - .49);
+      float broken = smoothstep(-.38,-.26,worn);
+      float dust = smoothstep(-2.3,.81,worn);
+      mouth = (.58 * broken + .42 * dust) * (1. - smoothstep(4., 8., exitXZ.y));
       #ifdef MEADOW_GROUND
         mouth *= 1. - smoothstep(2.35, 3.05, across + .35 * (grain - .5));
       #endif
-      vec3 gravel = mix(vec3(.17,.15,.12), vec3(.53,.343,.173), smoothstep(-.85, 2.75, worn));
-      gravel *= .89 + .23 * grain + .08 * grit - .11 * track;
+      vec3 aggregate = mix(vec3(.19,.161,.128), vec3(.29,.242,.18), .43 * grit + .57 * chips);
+      aggregate *= .80 + .20 * smoothstep(-.30,-.17,worn);
+      vec3 gravel = mix(aggregate, vec3(.53,.343,.173), smoothstep(-.35,2.38,mix(edge,worn,.43)));
+      gravel *= .91 + .17 * grain + .065 * grit - .12 * track;
       baseColor = mix(baseColor, gravel, mouth);
       lampColor = mix(lampColor, gravel, mouth);
       N = normalize(mix(N, vec3(0.,1.,0.), mouth * .94));

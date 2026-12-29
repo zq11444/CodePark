@@ -804,6 +804,28 @@ function nearestPathIndex(points, x, z) {
   return best;
 }
 
+// Match the incoming direction and curvature, then ease both to zero at
+// the straight trail. The factor (1-t)^3 fixes the last two derivatives.
+function connectTrailBend(samples, start, spacing) {
+  const [a, b, c] = samples.slice(start - 1, start + 2);
+  const before = (b.x - a.x) / (b.z - a.z);
+  const after = (c.x - b.x) / (c.z - b.z);
+  const curvature = 2 * (after - before) / (c.z - a.z);
+  const slope = before + .5 * curvature * (b.z - a.z);
+  const length = TRAIL_START - b.z;
+  const dx = b.x - endRound.x;
+  const velocity = length * slope;
+  const quadratic = 6 * dx + 3 * velocity + .5 * length * length * curvature;
+  const bend = new THREE.Curve();
+  bend.getPoint = (t, point = new THREE.Vector3()) => {
+    const offset = dx + (3 * dx + velocity) * t + quadratic * t * t;
+    return point.set(endRound.x + (1 - t) ** 3 * offset, 0, b.z + length * t);
+  };
+  const steps = Math.round(bend.getLength() / spacing);
+  samples.splice(start, samples.length - start, ...bend.getSpacedPoints(steps));
+  for (let i = 1; i <= 3; i++) samples.push(new THREE.Vector3(endRound.x, 0, TRAIL_START + i * 2.5 / 3));
+}
+
 function prepareRoadNetwork() {
   const a = TIMELINE_NODES[0];
   const b = TIMELINE_NODES[1];
@@ -832,21 +854,12 @@ function prepareRoadNetwork() {
   ].map((p) => new THREE.Vector3(p.x, 0, p.z));
 
   const curve = new THREE.CatmullRomCurve3(ctrl, false, 'chordal');
-  roadCurve = curve;
   const samples = curve.getSpacedPoints(160);
   const spacing = curve.getLength() / (samples.length - 1);
-  // Keep the survey through the last station unchanged. Ease the remaining
-  // bend out along the trail axis, then run straight into the terrain tile.
-  samples.splice(-9);
-  const seam = samples.at(-1);
-  const tangent = seam.clone().sub(samples.at(-2)).normalize();
-  const outlet = new THREE.CubicBezierCurve3(
-    seam, seam.clone().addScaledVector(tangent, 3.4),
-    new THREE.Vector3(endRound.x, 0, TRAIL_START - 3.5),
-    new THREE.Vector3(endRound.x, 0, TRAIL_START)
-  );
-  samples.push(...outlet.getPoints(16).slice(1));
-  for (let i = 1; i <= 5; i++) samples.push(new THREE.Vector3(endRound.x, 0, TRAIL_START + i * .5));
+  const bendStart = samples.findIndex(p => p.z >= c.roadZ - 10.5);
+  connectTrailBend(samples, bendStart, spacing);
+  // Keep the original distance reference for the existing lantern placements.
+  roadCurve = curve;
   roadSamples.length = 0;
   for (const p of samples) roadSamples.push([p.x, p.z]);
 
@@ -873,7 +886,7 @@ function prepareRoadNetwork() {
     junctionIndex,
     samples: samples.map((p, i) => ({
       x: p.x, z: p.z, y: elevation[i],
-      halfWidth: MAIN_ROAD_HALF_WIDTH - .68 * smoothstep(TRAIL_START - 6, TRAIL_START + 2, p.z),
+      halfWidth: MAIN_ROAD_HALF_WIDTH - .68 * smoothstep(c.roadZ, TRAIL_START, p.z),
       shoulder: MAIN_ROAD_SHOULDER, kind: 'main'
     }))
   };
@@ -1065,7 +1078,7 @@ function buildRoadRibbon(samples, sectionsFn, material, name, options = {}) {
     const shoulder = sample.shoulder;
     // 主路末段压低路拱，贴合乡间路面的高度。
     const padDistance = rows - 1 - i;
-    const ramp = join ? smoothstep(5, 9, padDistance) : smoothstep(0, 7, padDistance);
+    const ramp = join ? smoothstep(5, 9, padDistance) : 1 - smoothstep(TRAIL_START - 1.5, TRAIL_START + 2.5, sample.z);
     for (let c = 0; c < columns; c++) {
       const section = sections[i].sections[c];
       const rough = Math.sin(i * 1.71 + c * 3.17);
@@ -1162,7 +1175,7 @@ function buildMainRoadMarkings(samples, positions) {
   const edgeColor = new THREE.Color(0xe7e1d3);
   const centerColor = new THREE.Color(0xe9d5a0);
   const start = START_JOIN_ROW;
-  const end = samples.length - 1 - 8;
+  const end = samples.findIndex(p => p.z >= TRAIL_START - 1.75) - 1;
   // 起点白线已经沿实际路肩生成，继续向前铺设主路标线。
   for (let i = 0; i < positions.length; i += 3) colors.push(edgeColor.r, edgeColor.g, edgeColor.b);
   // 路缘/边线：两侧连续实线，内缩 0.22m，宽 0.12m。
@@ -1926,11 +1939,11 @@ function buildGroundDetails() {
   }
 
   const dummy = new THREE.Object3D();
-  const fieldCount = 280, exitCount = 96;
+  const fieldCount = 280, clusters = 18, chipsPerCluster = 5;
   const pebbles = new THREE.InstancedMesh(
     new THREE.IcosahedronGeometry(0.09, 0),
     new THREE.MeshStandardMaterial({ roughness: 1, flatShading: true }),
-    fieldCount + exitCount
+    fieldCount + clusters * chipsPerCluster
   );
   const fieldStone = new THREE.Color(0xa8aea5);
   let placed = 0;
@@ -1949,22 +1962,26 @@ function buildGroundDetails() {
     pebbles.setColorAt(placed, fieldStone);
     placed++;
   }
-  // Reuse the field batch. Larger stones collect at the sides, fine chips
-  // spread onto the asphalt and leave the two wheel paths mostly clean.
+  // Loose chips gather in pockets between and outside the two wheel paths.
+  // Reuse the field batch and keep every stone inside the lane.
   const random = seededRandom(0x7a11);
-  const tones = [0x6c635a, 0x918474, 0xc1a486, 0x82746a, 0xb39578].map(c => new THREE.Color(c));
-  for (let i = 0; i < exitCount; i++) {
-    const edge = i < 64;
-    const z = TRAIL_START + (edge ? -1.15 : -.7) + random() * 6.5;
-    const offset = edge ? 2.02 + random() * .73 : random() * 2.15;
-    const x = endRound.x + (i % 2 ? 1 : -1) * offset;
-    const s = (edge ? .3 : .21) + random() ** 2 * (edge ? .94 : .45);
-    dummy.position.set(x, getTerrainHeightAt(x, z) + .003, z);
-    dummy.rotation.set(.15 * random(), random() * Math.PI, .1);
-    dummy.scale.set(s * 1.25, s * .31, s * .82);
-    dummy.updateMatrix();
-    pebbles.setMatrixAt(placed, dummy.matrix);
-    pebbles.setColorAt(placed++, tones[Math.floor(random() * tones.length)]);
+  const tones = [0x756459, 0x94806b, 0xc2a98c, 0x8c7763, 0xb39578].map(c => new THREE.Color(c));
+  for (let i = 0; i < clusters; i++) {
+    const middle = i % 4 === 0;
+    const dx = middle ? random() - .5 : (random() < .5 ? -1 : 1) * (1.48 + .72 * random());
+    const dz = -.91 + 5.6 * random() ** 1.65 + .35 * dx;
+    const size = (middle ? .48 : .85) * (.69 + random() * .66);
+    for (let k = 0; k < chipsPerCluster; k++) {
+      const x = endRound.x + dx + (random() - .5) * .55;
+      const z = TRAIL_START + dz + (random() - .5) * .74;
+      const s = size * (k ? .24 + random() * .47 : 1);
+      dummy.position.set(x, getTerrainHeightAt(x, z) + .002, z);
+      dummy.rotation.set(.15 * random(), random() * Math.PI, .1);
+      dummy.scale.set(s * 1.31, s * .31, s * .76);
+      dummy.updateMatrix();
+      pebbles.setMatrixAt(placed, dummy.matrix);
+      pebbles.setColorAt(placed++, tones[Math.floor(random() * tones.length)]);
+    }
   }
   pebbles.instanceMatrix.needsUpdate = true;
   scene.add(pebbles);
