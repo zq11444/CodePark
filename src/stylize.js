@@ -145,6 +145,9 @@ const VERT_HEAD = /* glsl */`
   varying float vStoneHeight;
 #endif
 varying vec3 vStylWorldPos;
+#if defined(EDGE_BASE) || defined(EDGE_WOOD)
+  varying float vTreeDetail;
+#endif
 varying vec3 vStylWorldNormal;
 `;
 
@@ -234,6 +237,10 @@ const WIND_BODY = /* glsl */`
       endDist = instanceColor.r;
       vColor.rgb = color.rgb;
       transformed.xz *= 1.22;
+      // Lean partly out of a steep bank instead of burying the uphill blades.
+      vec2 outward=instanceColor.gb;
+      transformed.xz+=vec2(dot(colX.xz,outward),dot(colZ.xz,outward))
+        * inversesqrt(scaleSq)*transformed.y*.56;
     #endif
     float fade = 1.0 - smoothstep(endDist - uMeadowFade, endDist, viewRange);
     transformed *= fade;
@@ -244,12 +251,11 @@ const WIND_BODY = /* glsl */`
 const VERT_BODY = /* glsl */`
 #include <begin_vertex>
 {
-  #if defined(EDGE_BASE) || defined(EDGE_WOOD) || defined(EDGE_LEAVES)
+  #if defined(EDGE_BASE) || defined(EDGE_WOOD) || defined(EDGE_LEAVES) || defined(GROVE_BRUSH)
     float edgeDist = length(instanceMatrix[3].xz - uTreeFocus.xz);
     float edgeDetail = 1.0 - smoothstep(uEdgeRange.x, uEdgeRange.y, edgeDist);
-    #ifdef EDGE_WOOD
-      // Keep roots planted while the solid trunk fills the tapered card.
-      transformed.xz *= edgeDetail * (2.0 - edgeDetail);
+    #if defined(EDGE_BASE) || defined(EDGE_WOOD)
+      vTreeDetail = edgeDetail;
     #endif
   #endif
   #ifdef RIVER_REEDS
@@ -267,9 +273,8 @@ const VERT_BODY = /* glsl */`
     #ifdef EDGE_LEAVES
       // Grow the cutout around its GLB emitter, leaving the underlying crown intact.
       shift *= edgeDetail;
-    #elif defined(EDGE_BASE)
-      // Only the trunk card uses the centre texel for all four vertices.
-      if (all(equal(uv,vec2(.5)))) shift.xz *= 1. - smoothstep(.26,.9,edgeDetail);
+    #elif defined(GROVE_BRUSH)
+      shift *= (1.-edgeDetail)*(1.-smoothstep(96.,131.,edgeDist));
     #endif
     #ifndef FOREST_EDGE
       float gust = sin(dot(center.xz, vec2(.16,.11)) - uTime*2.6);
@@ -313,6 +318,9 @@ const VERT_BODY = /* glsl */`
 // ------------------------------------------------------------
 const FRAG_HEAD = /* glsl */`
 varying vec3 vStylWorldPos;
+#if defined(EDGE_BASE) || defined(EDGE_WOOD)
+  varying float vTreeDetail;
+#endif
 #ifdef GARAGE_SIGHTLINE
   uniform vec4 uDriverFocus;
 #endif
@@ -387,6 +395,15 @@ float headlamp(vec3 delta, vec3 side, vec3 normalWS, vec2 channel) {
 
 const FRAG_BODY = /* glsl */`
 {
+  #if defined(EDGE_BASE) || defined(EDGE_WOOD)
+    // Complementary masks transition between the two solid meshes.
+    float pixel=fract(52.982*fract(dot(floor(gl_FragCoord.xy),vec2(.06711,.00584))));
+    #ifdef EDGE_BASE
+      if(pixel<vTreeDetail) discard;
+    #else
+      if(pixel>=vTreeDetail) discard;
+    #endif
+  #endif
   #ifdef GARAGE_SIGHTLINE
     // Only cut away the parts of the garage between the chase camera and car.
     // Screen-space dithering keeps depth testing, opaque shadows and draw order.
@@ -394,8 +411,17 @@ const FRAG_BODY = /* glsl */`
     vec3 toPart = vStylWorldPos - cameraPosition;
     float t = dot(toPart, toCar) / max(dot(toCar, toCar), .01);
     float lateral = length((toPart - t * toCar) * vec3(1., 1.5, 1.));
-    float keep = smoothstep(1.45, 1.98, lateral) * smoothstep(.50, .58, t);
-    float cut = (1.0 - keep) * (1.0 - smoothstep(.89, .99, t)) * uDriverFocus.w;
+    #ifdef VILLAGE_SIGHTLINE
+      // Village-only: strictly between camera and car, generous lateral margin
+      // around the car, and never hollow out geometry right against the lens.
+      float segment = smoothstep(.08, .14, t) * (1. - smoothstep(.80, .90, t));
+      float clearCar = smoothstep(2.25, 3.05, lateral);
+      float offLens = smoothstep(3.0, 5.5, length(toPart));
+      float cut = (1.0 - clearCar) * segment * offLens * uDriverFocus.w;
+    #else
+      float keep = smoothstep(1.45, 1.98, lateral) * smoothstep(.50, .58, t);
+      float cut = (1.0 - keep) * (1.0 - smoothstep(.89, .99, t)) * uDriverFocus.w;
+    #endif
     if (cut > fract(52.982 * fract(dot(floor(gl_FragCoord.xy), vec2(.06711, .00584))))) discard;
   #endif
   vec3 baseColor = diffuseColor.rgb;
@@ -412,6 +438,11 @@ const FRAG_BODY = /* glsl */`
     N = vec3(0.0, 1.0, 0.0);
   #elif defined(DOUBLE_SIDED) && !defined(MEADOW)
     if ( ! gl_FrontFacing ) N = - N;
+  #endif
+  #ifdef EDGE_BASE
+    vec3 crown=vStylWorldPos;
+    float dab=texture2D(uCoverage,(crown.xz+crown.y*vec2(.54,.87))*.26).r;
+    baseColor*=.83+.37*dab;
   #endif
   #ifdef PAINTED_TIMBER
     // Project pigment onto vertical boards, plaster and pitched tiles.

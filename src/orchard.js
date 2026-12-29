@@ -107,20 +107,17 @@ export function cards() {
   };
 }
 
-function leafCards(geometry, edge = false) {
+function leafCards(geometry) {
   const {position,normal,color} = geometry.attributes;
   const rand = randomSource(494);
   const thin = matchMedia('(pointer: coarse)').matches;
   const quads = cards();
-  const n = new THREE.Vector3(), p = new THREE.Vector3(), bias = new THREE.Vector3();
+  const n = new THREE.Vector3(), p = new THREE.Vector3();
   for (let i=0; i<position.count; i++) {
     if (!geometry.attributes._leaf.getX(i) || (thin && i % 2)) continue;
     n.fromBufferAttribute(normal,i).normalize();
     p.fromBufferAttribute(position,i).addScaledVector(n,.054);
-    // Edge detail sits on the painted crown. Bias its emitter normals toward
-    // the same upward lighting as the crown to avoid a sudden dark underside.
-    if (edge) n.add(bias.set(.27*p.x, 1.42, .27*p.z)).normalize();
-    const size = ((thin ? .52 : .42) + rand()*.37) * (edge ? .81 : 1);
+    const size = (thin ? .52 : .42) + rand()*.37;
     const value = 1.06 + rand()*.48;
     quads.add(p.toArray(), n.toArray(),
       [color.getX(i)*value, color.getY(i)*value, color.getZ(i)*value],
@@ -129,12 +126,59 @@ function leafCards(geometry, edge = false) {
   return quads.finish();
 }
 
-function distantCards(clusters) {
-  const quads = cards();
-  quads.add([0,1.06,0],[0,1,0],[.19,.099,.05],.33,2.84,.045,true);
-  for (const [x,y,z,w,h,r,g,b] of clusters) {
-    const shade = .52 + .15*y;
-    quads.add([x,y,z],[.22*x,1,.22*z],[r*shade,g*shade,b*shade],w*2.38,h*2.48,x*.14);
+// Low-detail trees still have a solid trunk and a volume at each
+// Blender crown centre. Reuse the twelve vertices of each icosahedron.
+export function groveGeometry(clusters) {
+  const pos=[],norm=[],colors=[],indices=[];
+  const ico=new THREE.IcosahedronGeometry(1);
+  const vertices=ico.attributes.position;
+  for(const [x,y,z,w,h,r,g,b] of clusters) {
+    const ids=new Map();
+    for(let i=0;i<vertices.count;i++) {
+      const u=vertices.getX(i), v=vertices.getY(i), t=vertices.getZ(i);
+      const key=[u,v,t].join();
+      if(!ids.has(key)) {
+        ids.set(key,pos.length/3);
+        const height=y+v*h;
+        pos.push(x+w*u,height,z+w*t);
+        norm.push(u+.32*x,v+.27,t+.32*z);
+        const shade=.51+height*.12;
+        colors.push(r*shade,g*shade,b*shade);
+      }
+      indices.push(ids.get(key));
+    }
+  }
+  ico.dispose();
+  const start=pos.length/3;
+  for(let i=0;i<6;i++) {
+    const x=Math.cos(i*Math.PI/3),z=Math.sin(i*Math.PI/3);
+    for(const [y,r] of [[-.23,.25],[2.7,.087]]) {
+      pos.push(x*r,y,z*r);
+      norm.push(x,.07,z);
+      colors.push(.167,.077,.036);
+    }
+    const l=start+2*i,n=start+2*((i+1)%6);
+    indices.push(l,l+1,n,n,l+1,n+1);
+  }
+  const geometry=new THREE.BufferGeometry();
+  for(const [key,data] of [['position',pos],['normal',norm],['color',colors]])
+    geometry.setAttribute(key,new THREE.Float32BufferAttribute(data,3));
+  geometry.setIndex(indices);
+  return geometry;
+}
+
+// A few brush marks per lobe soften the solid silhouette in the middle
+// distance. They fade before the distant low-poly canopy is drawn alone.
+function groveBrush(clusters) {
+  const quads=cards();
+  for(const [x,y,z,w,h,r,g,b] of clusters) {
+    for(let i=0;i<7;i++) {
+      const a=i*2.4+x*5,ny=(i-2)*.24,radius=Math.sqrt(1-ny*ny);
+      const u=Math.cos(a)*radius,v=Math.sin(a)*radius;
+      const center=[x+w*.94*u,y+h*.94*ny,z+w*.94*v];
+      const scale=.7+.1*center[1];
+      quads.add(center,[u,ny+.35,v],[r*scale,g*scale,b*scale],w*1.09,h*1.12,a);
+    }
   }
   return quads.finish();
 }
@@ -191,7 +235,7 @@ function brushMaterial(distant, band) {
   });
   mat.defines.LEAF_BRUSH = 1;
   if (distant) mat.defines.FOREST_EDGE = 1;
-  if (band) mat.defines[distant ? 'EDGE_BASE' : 'EDGE_LEAVES'] = 1;
+  if (band) mat.defines.EDGE_LEAVES = 1;
   return treeMaterial(mat, band);
 }
 
@@ -248,47 +292,44 @@ function understory(scene, entries, floor, material) {
 
 // Retain one draw per species. Repack only near a cell change or turn,
 // leaving a generous margin on both sides of the camera frustum.
-function visibleInstances(mesh,list,radius) {
+function visibleInstances(mesh,list,radius,strokes,inner=0) {
   const source=mesh.instanceMatrix.array.slice();
   const colors=mesh.instanceColor?.array.slice();
   mesh.frustumCulled=false;
   mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
   mesh.instanceColor?.setUsage(THREE.DynamicDrawUsage);
-  return (eye,forward,angle) => {
+  return (eye,forward,angle,center) => {
     let n=0;
+    if(strokes) strokes.count=0;
     for(let i=0;i<list.length;i++) {
       const x=list[i].x-eye.x,z=list[i].z-eye.z;
       const d2=x*x+z*z;
       if(d2>radius*radius || (d2>1600 && x*forward.x+z*forward.z < angle*Math.sqrt(d2)-25)) continue;
+      // Leave a margin for camera travel between culls. Near cores already
+      // cover these pixels completely.
+      if(center && (list[i].x-center.x)**2+(list[i].z-center.z)**2<inner*inner) continue;
+      if(strokes && d2<160*160) {
+        const k=strokes.count++;
+        strokes.instanceMatrix.array.set(source.subarray(i*16,i*16+16),k*16);
+        strokes.instanceColor.array.set(colors.subarray(i*3,i*3+3),k*3);
+      }
       mesh.instanceMatrix.array.set(source.subarray(i*16,i*16+16),n*16);
       mesh.instanceColor.array.set(colors.subarray(i*3,i*3+3),n*3);
       n++;
     }
     mesh.count=n;
-    if (!n) return;
-    for(const attr of [mesh.instanceMatrix,mesh.instanceColor]) {
-      attr.clearUpdateRanges();
-      attr.addUpdateRange(0,n*attr.itemSize);
-      attr.needsUpdate=true;
-    }
+    if(strokes) upload(strokes,strokes.count);
+    upload(mesh,n);
   };
 }
 
-// Keep the authored roots and branches, but do not draw a second solid canopy
-// through the painted one. The GLB emitter mask is independent of bark colour.
-function woodGeometry(geometry) {
-  const wood = new THREE.BufferGeometry();
-  const { position, normal, color, _leaf } = geometry.attributes;
-  for (const [key, attr] of Object.entries({position, normal, color})) wood.setAttribute(key, attr);
-  const indices = [];
-  const index = geometry.index;
-  for (let i = 0; i < (index ? index.count : position.count); i += 3) {
-    const a = index ? index.getX(i) : i;
-    if (_leaf.getX(a)) continue;
-    indices.push(a, index ? index.getX(i+1) : i+1, index ? index.getX(i+2) : i+2);
+function upload(mesh,n) {
+  if (!n) return;
+  for(const attr of [mesh.instanceMatrix,mesh.instanceColor]) {
+    attr.clearUpdateRanges();
+    attr.addUpdateRange(0,n*attr.itemSize);
+    attr.needsUpdate=true;
   }
-  wood.setIndex(indices);
-  return wood;
 }
 
 export function buildOrchardHorizon(scene, entries, floor) {
@@ -296,33 +337,45 @@ export function buildOrchardHorizon(scene, entries, floor) {
   if (!orchard) return false;
   const range = forestDetailRange(matchMedia('(pointer: coarse)').matches);
   const band = new THREE.Vector2(range.inner, range.outer);
-  const base = brushMaterial(true, band);
+  const base = new THREE.MeshStandardMaterial({vertexColors:true,roughness:1});
+  base.defines.EDGE_BASE=1;
+  treeMaterial(base,band);
   const brush = brushMaterial(false, band);
+  const middle=brushMaterial(false,band);
+  delete middle.defines.EDGE_LEAVES;
+  middle.defines.GROVE_BRUSH=1;
   const solid = new THREE.MeshStandardMaterial({vertexColors:true, roughness:1});
   solid.defines.EDGE_WOOD = 1;
   treeMaterial(solid, band);
   const dummy = new THREE.Object3D();
   const groups = orchard.map(({clusters, geometry}, i) => {
     const list = entries.filter((_, index) => index % orchard.length === i);
-    const mesh = new THREE.InstancedMesh(distantCards(clusters), base, list.length);
+    const mesh = new THREE.InstancedMesh(groveGeometry(clusters), base, list.length);
     mesh.name = 'Horizon_Orchard_' + i;
+    mesh.receiveShadow = true;
     mesh.frustumCulled = false;
+    const strokes=new THREE.InstancedMesh(groveBrush(clusters),middle,list.length);
+    strokes.name='Grove_Brush_'+i;
+    strokes.frustumCulled=false;
+    strokes.instanceColor=new THREE.InstancedBufferAttribute(new Float32Array(list.length*3),3);
+    strokes.instanceColor.setUsage(THREE.DynamicDrawUsage);
+    strokes.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    strokes.count=0;
     const candidates = [];
     list.forEach(({x,y,z,yaw,scale,color}, j) => {
       dummy.position.set(x,y,z);
       dummy.rotation.y = yaw;
       dummy.scale.setScalar(scale);
       dummy.updateMatrix();
-      const depth = Math.min(1, Math.max(0,(Math.hypot(x,z)-110)/100));
-      const tint = new THREE.Color(color).multiplyScalar(1.6).addScalar(.49-depth*.17);
+      const tint = new THREE.Color(color).multiplyScalar(.93).addScalar(.82);
       mesh.setMatrixAt(j,dummy.matrix);
       mesh.setColorAt(j,tint);
       if (Math.max(Math.abs(x),Math.abs(z)) < range.limit) {
         candidates.push({x,z,matrix:dummy.matrix.clone(),tint,active:false});
       }
     });
-    const wood = new THREE.InstancedMesh(woodGeometry(geometry), solid, candidates.length);
-    const leaves = new THREE.InstancedMesh(leafCards(geometry, true), brush, candidates.length);
+    const wood = new THREE.InstancedMesh(geometry, solid, candidates.length);
+    const leaves = new THREE.InstancedMesh(leafCards(geometry), brush, candidates.length);
     wood.name = 'Edge_Wood_' + i;
     leaves.name = 'Edge_Leaves_' + i;
     wood.castShadow = true;
@@ -330,42 +383,68 @@ export function buildOrchardHorizon(scene, entries, floor) {
     wood.frustumCulled = leaves.frustumCulled = false;
     wood.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     leaves.instanceMatrix = wood.instanceMatrix;
-    leaves.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(candidates.length*3),3)
+    wood.instanceColor = leaves.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(candidates.length*3),3)
       .setUsage(THREE.DynamicDrawUsage);
     wood.count = leaves.count = 0;
-    scene.add(mesh, wood, leaves);
-    return {candidates, wood, leaves, stream:visibleInstances(mesh,list,295)};
+    scene.add(mesh,wood,leaves,strokes);
+    const group={candidates,wood,leaves,stream:visibleInstances(mesh,list,295,strokes,range.inner-10),casters:0};
+    // Offscreen crowns still cast into the view. Share the visible prefix
+    // with the leaf draw, then include the remaining cores only for shadows.
+    wood.onBeforeShadow=()=>{wood.count=group.casters;};
+    wood.onAfterShadow=()=>{wood.count=leaves.count;};
+    return group;
   });
-  const shrubs=understory(scene, entries, floor, base);
-  const gaze=new THREE.Vector3(), previous=new THREE.Vector3(), last=new THREE.Vector3(Infinity,0,0);
+  const shrubs=understory(scene, entries, floor, brushMaterial(true));
+  const lastFocus=new THREE.Vector3(), gaze=new THREE.Vector3(), previous=new THREE.Vector3(), last=new THREE.Vector3(Infinity,0,0);
   let angle;
+  const view=new THREE.Frustum(), projection=new THREE.Matrix4(), sphere=new THREE.Sphere();
+  const hidden=[];
   updateGroves=(position,camera)=>{
     if(!camera) return;
     const eye=camera.position;
     camera.getWorldDirection(gaze);
     gaze.y=0;
     gaze.normalize();
+    view.setFromProjectionMatrix(projection.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse));
+    for(const group of groups) {
+      const {wood,leaves,active}=group;
+      if(!active) continue;
+      let n=0;
+      hidden.length=0;
+      for(const tree of active) {
+        sphere.center.setFromMatrixPosition(tree.matrix);
+        const size=tree.matrix.getMaxScaleOnAxis();
+        sphere.center.y+=size*2.4;
+        sphere.radius=size*3.35;
+        const visible=view.intersectsSphere(sphere);
+        if(visible!==tree.visible) group.dirty=true;
+        tree.visible=visible;
+        if(!visible) hidden.push(tree);
+      }
+      if(!group.dirty) continue;
+      for(const tree of active) if(tree.visible) {
+        wood.setMatrixAt(n,tree.matrix);
+        wood.setColorAt(n++,tree.tint);
+      }
+      leaves.count=wood.count=n;
+      for(const tree of hidden) wood.setMatrixAt(n++,tree.matrix);
+      group.casters=n;
+      upload(wood,n);
+      group.dirty=false;
+    }
     const width=Math.cos(Math.atan(camera.aspect*Math.tan(camera.fov*Math.PI/360))+.44);
-    if (eye.distanceToSquared(last)<64 && gaze.dot(previous)>.986 && Math.abs(angle-width)<.04) return;
+    if (position.distanceToSquared(lastFocus)<64 && eye.distanceToSquared(last)<64 && gaze.dot(previous)>.986 && Math.abs(angle-width)<.04) return;
+    lastFocus.copy(position);
     previous.copy(gaze);
     last.copy(eye);
     angle=width;
-    for (const group of groups) group.stream(eye,gaze,angle);
+    for (const group of groups) group.stream(eye,gaze,angle,position);
     shrubs(eye,gaze,angle);
   };
 
-  updateEdge = detailUpdater(groups, range, ({wood, leaves},active) => {
-    let count = 0;
-    for (const tree of active) {
-      wood.setMatrixAt(count, tree.matrix);
-      leaves.setColorAt(count++, tree.tint);
-    }
-    wood.count = leaves.count = count;
-    if (count) for (const attr of [wood.instanceMatrix, leaves.instanceColor]) {
-      attr.clearUpdateRanges();
-      attr.addUpdateRange(0,count*attr.itemSize);
-      attr.needsUpdate = true;
-    }
+  updateEdge = detailUpdater(groups,range,(group,active)=>{
+    group.active=active;
+    group.dirty=true;
   });
   updateEdge(focus);
   return true;

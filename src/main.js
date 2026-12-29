@@ -1,3 +1,4 @@
+import { driveStep, wheelSupport, projectMotion } from './driving.js';
 import { loadHamlet } from './countryside.js';
 import { createAtlas } from './atlas.js';
 import { createRiverDrive, waterDrag } from './river-drive.js';
@@ -238,17 +239,13 @@ attachVehicleShadows();
 // 装配自检：四个轮胎最低点的世界 Y 必须严格等于 0.00（正常静默，异常才告警）。
 function verifyWheelGroundContact() {
   car.updateMatrixWorld(true);
-  for (const pivot of wheelPivots) {
+  for (const [i,pivot] of wheelPivots.entries()) {
+    pivot.userData.restY=pivot.position.y;
+    wheelAO[i].userData.restY=wheelAO[i].position.y;
     const lowest = new THREE.Box3().setFromObject(pivot).min.y;
     if (Math.abs(lowest) > 1e-6) {
       console.warn(`[${vehicleId}] wheel lowest point y=${lowest.toFixed(4)}, expected 0.00`);
     }
-  }
-  if (Math.abs(car.position.x-360)<5.4 && Math.abs(car.position.z+174)<60) {
-    const weight=THREE.MathUtils.smoothstep(56-Math.abs(drivePos.z+174),0,18);
-    drivePos.x += (clamp(drivePos.x,357,363)-drivePos.x)*weight;
-    drivePos.y += (Math.min(drivePos.y,15.55)-drivePos.y)*weight;
-    driveLook.y -= weight*1.12;
   }
 }
 verifyWheelGroundContact();
@@ -298,6 +295,7 @@ let drive = {
 };
 
 let speed = 0;
+let slideSpeed = 0;
 let heading = 0;
 let steerAngle = 0;
 
@@ -358,57 +356,30 @@ syncVehiclePhysics(spec);
 let terrainPitch = 0;
 let terrainRoll = 0;
 
-function sampleTerrainPose(x, z, yaw) {
-  const c = Math.cos(yaw);
-  const s = Math.sin(yaw);
-  let sum = 0, count = 0;
-  let front = 0, frontN = 0, rear = 0, rearN = 0;
-  let left = 0, leftN = 0, right = 0, rightN = 0;
-  let wheelbase = 1;
-  let halfTrack = 1;
-  for (const [lx, lz] of spec.wheelOffsets) {
-    const wx = x + lx * c + lz * s;
-    const wz = z - lx * s + lz * c;
-    const ground = getTerrainHeightAt(wx, wz);
-    const gy = riverDrive.sample(count, wx, wz, ground, spec.wheelRadius, lx);
-    sum += gy;
-    count++;
-    if (lz > 0) { front += gy; frontN++; } else { rear += gy; rearN++; }
-    if (lx > 0) { right += gy; rightN++; } else { left += gy; leftN++; }
-    wheelbase = Math.max(wheelbase, Math.abs(lz));
-    halfTrack = Math.max(halfTrack, Math.abs(lx));
-  }
+function sampleTerrainPose(x,z,yaw,dt) {
+  const c=Math.cos(yaw), s=Math.sin(yaw);
+  const pose=wheelSupport(spec.wheelOffsets,(i,lx,lz)=>{
+    const wx=x+lx*c+lz*s, wz=z-lx*s+lz*c;
+    const ground=getTerrainHeightAt(wx, wz);
+    return riverDrive.sample(i,wx,wz,ground,spec.wheelRadius,lx);
+  },car.userData.groundLift||0,{pitch:terrainPitch,roll:terrainRoll},dt);
   riverDrive.finish(spec.wheelRadius);
-  if (!count) return { average: getTerrainHeightAt(x, z), pitch: 0, roll: 0 };
-  const frontAvg = frontN ? front / frontN : sum / count;
-  const rearAvg = rearN ? rear / rearN : sum / count;
-  const leftAvg = leftN ? left / leftN : sum / count;
-  const rightAvg = rightN ? right / rightN : sum / count;
-  // 车头朝 +Z；rotation.x 正为车头下沉。前轮高则抬头 => 负 pitch。
-  return {
-    average: sum / count,
-    pitch: -Math.atan2(frontAvg - rearAvg, Math.max(0.5, wheelbase * 2)),
-    roll: Math.atan2(rightAvg - leftAvg, Math.max(0.5, halfTrack * 2))
-  };
+  return pose;
 }
 
 function applyVehicleTerrainPose(dt = 0, snap = false) {
-  if (!car) return null;
-  const pose = sampleTerrainPose(car.position.x, car.position.z, heading);
-  if (snap || dt <= 0) {
-    terrainPitch = pose.pitch;
-    terrainRoll = pose.roll;
-  } else {
-    const k = 1 - Math.exp(-9 * dt);
-    terrainPitch += (pose.pitch - terrainPitch) * k;
-    terrainRoll += (pose.roll - terrainRoll) * k;
-  }
-  terrainPitch = Math.max(-0.32, Math.min(0.32, terrainPitch));
-  terrainRoll = Math.max(-0.32, Math.min(0.32, terrainRoll));
+  const pose=sampleTerrainPose(car.position.x,car.position.z,heading,snap?0:dt);
+  terrainPitch=pose.pitch;
+  terrainRoll=pose.roll;
   car.position.y = pose.average + (car.userData.groundLift || 0);
   car.rotation.order = 'YXZ';
   car.rotation.x = terrainPitch;
   car.rotation.z = terrainRoll;
+  for(let i=0;i<wheelPivots.length;i++) {
+    const wheel=wheelPivots[i], shadow=wheelAO[i];
+    wheel.position.y=wheel.userData.restY+pose.travel[i];
+    shadow.position.y=shadow.userData.restY+pose.travel[i];
+  }
   return pose;
 }
 
@@ -451,6 +422,7 @@ function switchVehicle(id) {
   verifyWheelGroundContact();
   applyVehicleTerrainPose(0, true);
   applyVehicleLights();
+  bodyHeave = heaveVelocity = lastClimb = 0;
   bodyPitch = 0; bodyPitchVel = 0; bodyRoll = 0; bodyRollVel = 0;
   body.rotation.x = 0; body.rotation.z = 0;
   bounceT = 0;
@@ -575,6 +547,9 @@ let cameraShakeAmp = 0;
 let cameraShakeDirX = 0;
 let cameraShakeDirZ = 0;
 let cameraShakeTime = 0;
+let bodyHeave = 0;
+let heaveVelocity = 0;
+let lastClimb = 0;
 let bodyPitch = 0;
 let bodyPitchVel = 0;
 let bodyRoll = 0;
@@ -813,11 +788,15 @@ function applyFrameImpact() {
   }
 }
 
-function updateBodySuspension(dt, throttle) {
-  let target = 0;
-  if (throttle > 0) target = -0.012;
-  else if (keys.Space) target = 0.014;
-  else if (throttle < 0) target = 0.008;
+function updateBodySuspension(dt, acceleration, climb) {
+  // Let the sprung mass lag behind a change in vertical speed. A steady
+  // climb or descent causes no ongoing compression.
+  heaveVelocity-=clamp(climb-lastClimb,-3,3)*.62;
+  lastClimb=climb;
+  heaveVelocity+=(-130*bodyHeave-17*heaveVelocity)*dt;
+  bodyHeave=clamp(bodyHeave+heaveVelocity*dt,-.082,.105);
+  body.position.y=bodyHeave;
+  const target = clamp(-acceleration*.0026,-.041,.055);
   bodyPitchVel += ((target - bodyPitch) * SUSPENSION_STIFFNESS - bodyPitchVel * SUSPENSION_DAMPING) * dt;
   bodyPitch += bodyPitchVel * dt;
   const rollTarget = getWeightTransferRoll(steerAngle, speed, drive);
@@ -1037,6 +1016,12 @@ function updateCamera(dt) {
       const clearance = getGroundHeight(x,z) + 2.9;
       drivePos.y = Math.max(drivePos.y,driveLook.y+(clearance-driveLook.y)/t);
     }
+  }
+  if (Math.abs(car.position.x-360)<5.4 && Math.abs(car.position.z+174)<60) {
+    const weight=THREE.MathUtils.smoothstep(56-Math.abs(drivePos.z+174),0,18);
+    drivePos.x += (clamp(drivePos.x,357,363)-drivePos.x)*weight;
+    drivePos.y += (Math.min(drivePos.y,15.55)-drivePos.y)*weight;
+    driveLook.y -= weight*1.12;
   }
   const want = showcaseNode ? 1 : 0;
   const reduceMotion = !!(reduceMotionQuery && reduceMotionQuery.matches);
@@ -1309,7 +1294,7 @@ function updateHud(dt) {
   if (hudTimer < 0.08) return;
   hudTimer = 0;
   atlas.update(car.position, heading);
-  speedEl.textContent = String(Math.round(Math.abs(speed) * 3.6));
+  speedEl.textContent = String(Math.round(Math.hypot(speed,slideSpeed) * 3.6));
   gearEl.textContent = speed > 0.15 ? 'D' : speed < -0.15 ? 'R' : 'N';
   const gaugeRatio = Math.min(1, Math.abs(speed) / Math.max(1, drive.maxSpeed));
   if (gaugeEl) gaugeEl.style.setProperty('--speed', (gaugeRatio * 100).toFixed(1));
@@ -1425,6 +1410,7 @@ function selectStation(node) {
   if (vehiclePickerOpen) closeVehiclePicker(false);
   // 选站 ≠ 开车：把车速定住，车不位移、不转向。
   speed = 0;
+  slideSpeed = 0;
   clearDriveInputs();
   activeNode = node;
   activeNodeSource = 'timeline';
@@ -1652,6 +1638,7 @@ function openVehiclePicker(fromGarage) {
   pickerOpener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   vehiclePickerOpen = true;
   speed = 0;
+  slideSpeed = 0;
   for (const k of handled) keys[k] = false;
   vehicleCard.classList.toggle('in-garage', fromGarage);
   vehicleCard.classList.add('is-visible');
@@ -1704,6 +1691,7 @@ const atlas = createAtlas({ x:GARAGE_X, z:GARAGE_Z }, () => {
   closeHudPanel();
   clearDriveInputs();
   speed = 0;
+  slideSpeed = 0;
   atlas.update(car.position, heading);
   if (audio.ready) {
     audio.setEngine(0, 0, false);
@@ -1970,9 +1958,11 @@ function resetWorld() {
   exitShowcase();
   tracks.reset();
   speed = 0;
+  slideSpeed = 0;
   heading = 0;
   steerAngle = 0;
   bounceT = -1;
+  bodyHeave = heaveVelocity = lastClimb = 0;
   bodyPitch = 0; bodyPitchVel = 0; bodyRoll = 0; bodyRollVel = 0;
   body.position.y = 0;
   body.rotation.x = 0; body.rotation.z = 0;
@@ -2037,24 +2027,12 @@ function updateDriving(dt) {
 
   impactCooldown = Math.max(0, impactCooldown - dt);
 
-  if (throttle !== 0) {
-    const opposing = speed !== 0 && Math.sign(speed) !== Math.sign(throttle);
-    const base = throttle > 0 ? drive.accel : drive.reverseAccel;
-    speed += throttle * base * (opposing ? 2.2 : 1) * dt;
-  }
-  speed *= Math.exp(-drive.drag * dt);
-  speed = waterDrag(speed, riverDrive.wet, spec.wheelRadius, dt);
-  if (brakingInput) speed *= Math.exp(-drive.brakeDamp * dt);
-  speed = clamp(speed, -drive.maxReverse, drive.maxSpeed);
-  if (Math.abs(speed) < 0.02) speed = 0;
-  const effectiveAccel = throttle * drive.accel - drive.drag * Math.abs(speed);
-
-  const steerLimit = drive.maxSteer / (1 + Math.abs(speed) * 0.06);
-  const targetSteer = steerInput * steerLimit;
-  steerAngle += (targetSteer - steerAngle) * (1 - Math.exp(-11 * dt));
-  if (speed !== 0) heading += (speed / drive.wheelbase) * Math.tan(steerAngle) * dt;
-
-  forward.set(Math.sin(heading), 0, Math.cos(heading));
+  const road=getRoadInfoAt(car.position.x,car.position.z);
+  const grip=road?.onRoad ? (road.kind==='gravel' ? .88 : 1) : (spec.id==='offroad' ? .86 : .71);
+  const control={throttle,turn:steerInput,brake:brakingInput,grip};
+  const pose={pitch:terrainPitch,roll:terrainRoll};
+  const parked=vehiclePickerOpen || !!showcaseNode;
+  const beforeDrive=speed;
   impulseThisFrame.clear();
   frameImpact.score = 0;
   frameImpact.totalLoss = 0;
@@ -2063,11 +2041,24 @@ function updateDriving(dt) {
   treeHitDirX = 0;
   treeHitDirZ = 0;
   treeHitTarget = null;
-  const subDt = dt / DRIVE_SUBSTEPS;
-  for (let step = 0; step < DRIVE_SUBSTEPS; step++) {
-    car.position.x += forward.x * speed * subDt;
-    car.position.z += forward.z * speed * subDt;
-    resolveCollisions(true);
+  // Integrate tyre forces more often on slow frames without multiplying
+  // the cost of solving all block contacts.
+  const iterations=Math.max(1,Math.ceil(dt*100/DRIVE_SUBSTEPS));
+  const steps=iterations*DRIVE_SUBSTEPS;
+  const subDt=dt/steps;
+  let effectiveAccel=0;
+  for(let step=0;step<steps;step++) {
+    const motion=driveStep(speed,slideSpeed,steerAngle,drive,pose,control,subDt);
+    speed=parked?0:waterDrag(motion.speed,riverDrive.wet,spec.wheelRadius,subDt);
+    slideSpeed=parked?0:waterDrag(motion.slide,riverDrive.wet,spec.wheelRadius,subDt);
+    steerAngle=motion.steer;
+    if(!parked) heading+=motion.yaw*subDt;
+    forward.set(Math.sin(heading),0,Math.cos(heading));
+    const {along,across}=projectMotion(speed,slideSpeed,pose);
+    car.position.x+=(forward.x*along+forward.z*across)*subDt;
+    car.position.z+=(forward.z*along-forward.x*across)*subDt;
+    if(dt>0) effectiveAccel=(speed-beforeDrive)/dt;
+    if((step+1)%iterations===0) resolveCollisions(true);
   }
 
   const x = clamp(car.position.x, -LIMIT, LIMIT);
@@ -2075,6 +2066,7 @@ function updateDriving(dt) {
   const clampedX = x !== car.position.x;
   const clampedZ = z !== car.position.z;
   if (clampedX || clampedZ) {
+    slideSpeed=0;
     car.position.set(x, getTerrainHeightAt(x, z) + (car.userData.groundLift || 0), z);
     let nx = clampedX ? (x > 0 ? -1 : 1) : 0;
     let nz = clampedZ ? (z > 0 ? -1 : 1) : 0;
@@ -2092,30 +2084,32 @@ function updateDriving(dt) {
   }
 
   if (treeHitThisFrame) {
+    const across=forward.z*treeHitDirX-forward.x*treeHitDirZ;
+    if(slideSpeed*across<0) slideSpeed*=1-across*across;
     const approach = Math.max(0, -(forward.x * speed * treeHitDirX + forward.z * speed * treeHitDirZ));
     if (approach >= IMPACT_MIN_SPEED && impactCooldown <= 0) {
       applyTreeImpact();
       impactCooldown = IMPACT_COOLDOWN;
-    } else {
-      speed *= 0.5;
+    } else if(approach>0) {
+      // Glancing along a rail should preserve forward motion.
+      speed-=Math.sign(speed)*approach*Math.abs(forward.x*treeHitDirX+forward.z*treeHitDirZ);
     }
   }
 
   applyFrameImpact();
-  updateBodySuspension(dt, throttle);
-  // 换车弹簧落地位移：只作用于 bodyGroup，车轮始终贴地，整车 y 恒为 0。
+  const previousY=car.position.y;
+  applyVehicleTerrainPose(dt, false);
+  updateBodySuspension(dt,effectiveAccel,dt>0 ? (car.position.y-previousY)/dt : 0);
+  // 换车弹跳只作用于车壳，轮胎由独立的地形接触点定位。
   if (bounceT >= 0) {
     bounceT += dt;
-    body.position.y = 0.38 * Math.exp(-6.5 * bounceT) * Math.cos(14 * bounceT);
-    if (bounceT > 1.4) { bounceT = -1; body.position.y = 0; }
+    body.position.y = 0.38 * Math.exp(-6.5 * bounceT) * Math.cos(14 * bounceT) + bodyHeave;
+    if (bounceT > 1.4) { bounceT = -1; body.position.y = bodyHeave; }
   }
   // 刹车 / 倒车时尾灯亮起；夜色下常态保留微光
   const braking = brakingInput || throttle < 0;
   const tailIdle = !headlightsOn ? 0.1 : (currentMood === 'night' ? 1.1 : 0.55);
   for (const lamp of taillights) lamp.material.emissiveIntensity = braking ? 2.6 : tailIdle;
-  // 只有 body（车身外壳）绕车底轴心做 pitch/roll；4 个轮 pivot 是 car 的独立子节点，
-  // 不受避震影响，最低点恒为 y=0。整车高度锁死在地面，颠簸不抬轮。
-  applyVehicleTerrainPose(dt, false);
   car.rotation.y = heading;
   for (const pivot of frontPivots) pivot.rotation.y = steerAngle;
   const spinDelta = (speed / spec.wheelRadius) * dt;
@@ -2151,7 +2145,8 @@ function animate() {
   garage?.trackCar(car.position, showcaseView?.garage ? 1 - showcaseBlend : 1);
   updateShowcases(camera.position,scene.fog.far);
   if (garageModelRoot) garageModelRoot.visible = camera.position.distanceTo(garageModelRoot.position) < scene.fog.far + 24;
-  updateWorld(car.position,forward.x*speed,forward.z*speed);
+  const {along,across}=projectMotion(speed,slideSpeed,{pitch:terrainPitch,roll:terrainRoll});
+  updateWorld(car.position,forward.x*along+forward.z*across,forward.z*along-forward.x*across);
   updateMeadow(camera.position, car.position);
   updateWoodland(camera.position);
   updateTreeFocus(car.position,camera);

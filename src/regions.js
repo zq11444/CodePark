@@ -68,6 +68,17 @@ export function districtRoad(x,z) {
     const slot=Math.round((x+60)/13);
     d=Math.min(d,Math.abs(x+60-13*slot)+(slot===0 ? 0 : 1.62));
   }
+  if (Math.abs(x+60)<50 && Math.abs(z-350)<13) {
+    // Small packed-earth yards (well/bench->belfry, entrance stall/cart and
+    // western stall). Cached once: no per-call allocation or random draws.
+    const yards=districtRoad.earthYards || (districtRoad.earthYards=[
+      [-63.5, 355.8, 6.2, 2.85], [-52, 344.95, 5.2, 2.6], [-93.5, 354.8, 2.1, 1.55],
+    ]);
+    for (const [px,pz,rx,rz] of yards) {
+      const q=Math.hypot((x-px)/rx,(z-pz)/rz)+.02*Math.sin(x*1.31+z*1.77);
+      d=Math.min(d,(q-1)*Math.min(rx,rz)+.25);
+    }
+  }
   return d;
 }
 

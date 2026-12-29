@@ -4,8 +4,8 @@ import { PLAY_LIMIT } from './terrain.js';
 // finish before the shader begins to expand any geometry.
 const stride = .65;
 export function forestDetailRange(coarse) {
-  const inner = coarse ? 5 : 6;
-  const outer = coarse ? 15 : 18;
+  const inner = coarse ? 32 : 44;
+  const outer = coarse ? 49 : 65;
   const load = outer + stride + .1;
   return { inner, outer, load, unload: load + 1, limit: PLAY_LIMIT + load };
 }

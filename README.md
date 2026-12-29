@@ -73,6 +73,17 @@ blender --background resources/lamps/codepark-lantern.blend --python-exit-code 1
 node --test test/roads.test.mjs
 ```
 
+### 钟楼村
+
+钟楼村（Bakery、Inn、Lodge、Belfry 及窗光 `*Light`，三种民房的远景 `*Far`，钟楼无 Far）共用 [Blender 原稿](resources/decor/hamlet.blend) 和 [游戏模型](assets/environment/hamlet.glb)。坐标按 `(x, -z, y)` 写入：Blender 的 -Y 朝街、+Z 向上对应网页的 +Z 朝街、+Y 向上，本体与 `*Light` 局部原点对齐。网页只读取网格局部坐标与顶点色（节点平移不生效，不导出材质贴图），编辑时请在编辑模式改网格并保留 11 个对象名称与原点。
+
+`*Light` 窗面须留在屋顶轮廓内，改近景房型须同步让 `*Far` 的屋檐范围、地基和最高点（与近景差小于 0.2 m）对齐且三角面数低于近景两成。保存原稿后运行下面命令只导出 GLB 并测试。切勿漏掉 `-- --export-only`，否则会重建场景并覆盖原稿和 GLB，手工修改前请先备份。
+
+```powershell
+blender --background resources/decor/hamlet.blend --python-exit-code 1 --python tools/build_hamlet.py -- --export-only
+node --test test/hamlet.test.mjs
+```
+
 ### 巡回放映巴士
 
 三站共用 [Blender 原稿](resources/sign/codepark-stations.blend)，分别展示两张网站截图和一张热气球海报。更换博客截图只需替换 `assets/blog-preview.png`，建议保持 16∶10。修改立体字、遮阳篷或车身时，请参阅[放映车资源和导出步骤](assets/environment/BLOG.md)。
