@@ -10,7 +10,7 @@
  *      所以 > 1.0 的 emissive 被原样保留（不会在中间 Pass 被压平）。
  *   2. 阈值提取：peak > 1.22 才进 bloom，soft knee 0.4（展板白底/白字 <1 不触发）
  *   3. 1/2 分辨率 separable 高斯（H → V），两级柔和
- *   4. 合成：scene + bloom * 0.18；移轴 DOF 只在最顶/底 0.16 边缘，中央零模糊直通
+ *   4. 合成：scene + bloom * 氛围强度（默认 0.18）；移轴 DOF 只在最顶/底 0.16 边缘
  *      只在最终、渲染到屏幕的那一个 Pass 里做 tonemapping + sRGB。
  *
  * 顶层不创建任何 WebGL 对象 —— Node 无头环境 import 本模块零副作用。
@@ -155,7 +155,7 @@ function makeMaterial(fragmentShader, uniforms) {
 /**
  * 创建后处理器。只在浏览器里调用；Node 无头测试环境不会走到这里。
  * @returns {{begin:Function, end:Function, setSize:Function, dispose:Function,
- *            hdrRT:Object, bloomRT:Object}}
+ *            hdrRT:Object, bloomRT:Object, bloomStrength:Number}}
  */
 export function createPostProcessor(renderer, width, height) {
   const [widthPx, heightPx] = bufferSize(renderer, width, height);
@@ -202,6 +202,10 @@ export function createPostProcessor(renderer, width, height) {
   return {
     hdrRT,
     bloomRT: brightRT,
+
+    // 每个后处理实例独立调强度，可接入氛围插值而不引入模块级共享状态。
+    get bloomStrength() { return compositeMat.uniforms.uBloomStrength.value; },
+    set bloomStrength(strength) { compositeMat.uniforms.uBloomStrength.value = strength; },
 
     // 在场景 render 之前调用：把 renderer 指向 HDR 目标
     begin() {

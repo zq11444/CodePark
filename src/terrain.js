@@ -57,8 +57,8 @@ function ellipseBump(x, z, cx, cz, rx, rz, amp) {
 }
 
 /**
- * 基础山形：中央营地低地 + 四周丘群 + 边界山脊。
- * 高度在 |x| 或 |z| = 90 处收拢到 0，与远景地面衔接。
+ * 基础山形：中央营地低地 + 四周自然丘群。
+ * 丘群连续越过旧地图边界，由外侧地表接入远景丘陵。
  */
 export function baseTerrainHeight(x, z) {
   const radius = Math.hypot(x, z);
@@ -81,14 +81,7 @@ export function baseTerrainHeight(x, z) {
   hills += (valueNoise(x * 0.09 + 3.1, z * 0.09 + 8.7) - 0.5) * 0.28;
   hills *= centerGate;
 
-  // 地图四周形成连续的林坡/山脊；边界外由远景森林与山脊衔接。
-  const edge = Math.max(Math.abs(x), Math.abs(z));
-  const edgeInfluence = smoothstep(74, 87.5, edge);
-  const edgeNoise = 0.62 + 0.38 * valueNoise(x * 0.06 + 7.3, z * 0.06 - 2.9);
-  hills += edgeInfluence * edgeNoise * 2.3;
-
-  const taper = 1 - smoothstep(87.5, 90, edge);
-  return Math.max(-0.65, hills * taper);
+  return Math.max(-0.65, hills);
 }
 
 // 垂足在相邻中心线样本之间移动，避免车辆每跨过半个采样间距就跳一级。

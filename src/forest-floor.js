@@ -1,7 +1,8 @@
-import { smoothstep, terrainMeshSampler, TERRAIN_HALF, WORLD_SIZE } from './terrain.js';
+import { baseTerrainHeight, smoothstep, terrainMeshSampler, TERRAIN_HALF, WORLD_SIZE } from './terrain.js';
 
 import { pavedDistance, roadbed } from './pass.js';
 import { districtRoad, regionalHeight } from './regions.js';
+import { trailLegOffset, innerBridgeGround } from './inner-bridges.js';
 
 // Keep the original 3×3 centre in the Blender grid.
 export const TILE = TERRAIN_HALF * 2 / 3;
@@ -10,10 +11,9 @@ const edgeOf = (x,z) => Math.max(Math.abs(x), Math.abs(z));
 const mix = (a,b,t) => a + (b-a)*t;
 
 // A rounded loop and a spur continuing north from the last cinema.
-// Hold the east and west legs straight across the river.
+// East and west legs bend with trailLegOffset and cross the river on timber bridges.
 export function trailDistance(x,z) {
-  const warp = smoothstep(0,60,Math.abs(z+78));
-  const dx = Math.abs(x + warp * (9*Math.sin(z*.038) + 5*Math.cos(z*.061))) - 115;
+  const dx = Math.abs(x + trailLegOffset(z)) - 115;
   const dz = Math.abs(z + 9*Math.sin(x*.036)) - 127;
   const loop = Math.hypot(Math.max(dx,0),Math.max(dz,0)) + Math.min(0,Math.max(dx,dz)) - 45;
   const spur = Math.hypot(x+74-8*(1-Math.cos(Math.max(0,z-93)*.058)), Math.max(0,86-z,z-178));
@@ -67,11 +67,14 @@ export function forestFloor(geometry, size, samples) {
       + .38*Math.sin(x*.14)*Math.cos(z*.12);
     const ridge = smoothstep(WORLD_SIZE/2-36,EXTENT,edge)*(14+3*ripple);
     const land = edge>200 ? regionalHeight(x,z,hill) : hill;
-    const causeway = 1-smoothstep(3.7,6,Math.abs(Math.abs(x)-160));
-    const bed = mix(-.95+1.25*smoothstep(3.1,5.15,d),.72,causeway);
-    const relief = roadbed(x,z,mix(bed,land+ridge,smoothstep(5,48,d)));
-    const seam = edge<half+32 ? inner(clamp(x),clamp(z)) : 0;
-    heights[k] = mix(seam,relief,smoothstep(0,3+29*smoothstep(5,14,d),edge-half));
+    const bed = -.95+1.25*smoothstep(3.1,5.15,d);
+    const relief = innerBridgeGround(x,z,roadbed(x,z,mix(bed,land+ridge,smoothstep(5,48,d))));
+    // Continue the authored hills at the current coordinates instead of extruding
+    // the square edge. The sampled boundary still anchors roads and river banks.
+    const seam = edge<half+48
+      ? inner(clamp(x),clamp(z)) + baseTerrainHeight(x,z) - baseTerrainHeight(clamp(x),clamp(z))
+      : 0;
+    heights[k] = mix(seam,relief,smoothstep(0,3+45*smoothstep(5,14,d),edge-half));
     return heights[k];
   }
 

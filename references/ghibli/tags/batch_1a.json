@@ -1,0 +1,13 @@
+[
+  {"id": 2, "cats": ["forest"], "time": "day", "score": 2},
+  {"id": 3, "cats": ["town"], "time": "day", "score": 3},
+  {"id": 5, "cats": ["sky"], "time": "twilight", "score": 1},
+  {"id": 8, "cats": ["town"], "time": "night", "score": 2},
+  {"id": 11, "cats": ["town"], "time": "night", "score": 3},
+  {"id": 20, "cats": ["sky", "forest"], "time": "day", "score": 2},
+  {"id": 21, "cats": ["forest"], "time": "day", "score": 1},
+  {"id": 25, "cats": ["forest"], "time": "morning", "score": 2},
+  {"id": 32, "cats": ["water", "sky"], "time": "day", "score": 3},
+  {"id": 34, "cats": ["water"], "time": "day", "score": 1},
+  {"id": 40, "cats": ["town", "sky", "water"], "time": "day", "score": 2}
+]

@@ -90,8 +90,8 @@ function makeWaterGeometry() {
   const positions = [];
   const colors = [];
   const palette = [
-    new THREE.Color(0x3a7b84),
-    new THREE.Color(0x4b8d91),
+    new THREE.Color(0x43838a),
+    new THREE.Color(0x529391),
     new THREE.Color(0x5b9d99),
     new THREE.Color(0x6eada3),
     new THREE.Color(0x7fbbaa)

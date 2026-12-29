@@ -1,5 +1,6 @@
 import { avenueX } from './regions.js';
 import { smoothstep } from './terrain.js';
+import { innerBridgeDeckAt, deckY as innerDeckY } from './inner-bridges.js';
 
 // The short lakeside road remains open. This longer alternate route climbs
 // the south-east ridge and comes back down to the same road by the lake.
@@ -74,6 +75,8 @@ export function driveHeight(x,z,ground) {
       return deckProfile(i)+(deckProfile(i+1)-deckProfile(i))*(t-i);
     }
   }
+  const inner=innerBridgeDeckAt(x,z);
+  if(inner) return innerDeckY(z-inner.z);
   return ground(x,z);
 }
 

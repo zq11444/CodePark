@@ -3,6 +3,8 @@ import { test } from 'node:test';
 import { registerHooks } from 'node:module';
 import * as THREE from '../vendor/three.module.js';
 import { forestFloor, trailDistance, TILE } from '../src/forest-floor.js';
+import { driveHeight } from '../src/pass.js';
+import { INNER_BRIDGES, bridgeX, deckY } from '../src/inner-bridges.js';
 import { WORLD_SIZE, PLAY_LIMIT } from '../src/terrain.js';
 
 const hook = registerHooks({
@@ -50,15 +52,30 @@ test('all four centre seams retain height and smooth normals at both resolutions
   }
 });
 
-test('river remains below water with dry banks and both crossings remain above wave peaks',()=>{
+test('riverbed stays underwater, driveHeight follows timber decks and approaches connect',()=>{
+  // Synthetic straight channel at z=-78. Riverbed well clear of the bridge
+  // corridors stays underwater and dry banks remain above wave peaks.
   for (const sign of [-1,1]) {
-    for (const x of [97,115,135,190,253]) {
+    for (const x of [97,105,115,125,135,145,175,190,195,220,253]) {
       assert.ok(floor.heightAt(sign*x,-78)<-.2);
       for (const z of [-72,-84]) assert.ok(floor.heightAt(sign*x,z)>.28);
     }
-    for (let z=-88;z<=-68;z++) for (let dx=-2;dx<=2;dx++) {
-      const x=160*sign+dx;
-      assert.ok(trailDistance(x,z)<2.65 && floor.heightAt(x,z)>.3);
+  }
+  // On the bridge spans driveHeight returns the deck profile above wave height.
+  for (const b of INNER_BRIDGES) {
+    for (const t of [-8,-4,0,4,8]) for (const dx of [-1.5,0,1.5]) {
+      const x=bridgeX(b,t)+dx, z=b.z+t;
+      assert.equal(driveHeight(x,z,floor.heightAt),deckY(t));
+      assert.ok(deckY(t)>1.1);
+    }
+    // A driven line over the approaches and bridge has no gaps or height jumps.
+    let prev=driveHeight(bridgeX(b,-16),b.z-16,floor.heightAt);
+    assert.ok(Number.isFinite(prev) && prev>0.2);
+    for (let t=-16;t<=16.01;t+=0.25) {
+      const x=bridgeX(b,t), z=b.z+t, h=driveHeight(x,z,floor.heightAt);
+      assert.ok(Math.abs(h-prev)<0.12);
+      assert.ok(trailDistance(x,z)<2.65);
+      prev=h;
     }
   }
 });

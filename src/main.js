@@ -43,6 +43,7 @@ import { updateWoodland } from './woodland.js';
 import { preloadEnvironmentKit } from './environment-assets.js';
 import { loadRoadModel } from './road-model.js';
 import { loadGarageModel } from './garage-model.js';
+import { FreeCameraController } from './free-camera.js';
 
 const ACTIVE_CAMERA_PRESET = CAMERA_PRESETS.driving;
 
@@ -275,14 +276,14 @@ function shouldYieldDrivingKey(e) {
   return e.code === 'Space' && !!target.closest('button, a, [role="button"]');
 }
 window.addEventListener('keydown', (e) => {
-  if (document.getElementById('atlas').open) return;
+  if (document.getElementById('atlas').open || freeCamera?.active) return;
   if (!handled.has(e.code) || shouldYieldDrivingKey(e)) return;
   if (!e.repeat) closeHudPanel();
   keys[e.code] = true;
   e.preventDefault();
 });
 window.addEventListener('keyup', (e) => {
-  if (!handled.has(e.code)) return;
+  if (!handled.has(e.code) || freeCamera?.active) return;
   keys[e.code] = false;
   if (!shouldYieldDrivingKey(e)) e.preventDefault();
 });
@@ -300,6 +301,40 @@ let speed = 0;
 let slideSpeed = 0;
 let heading = 0;
 let steerAngle = 0;
+
+// 桌面自由观察：进入即停稳车辆，退出后回到跟车镜头。
+const freeCamera = new FreeCameraController({
+  camera,
+  domElement: canvas,
+  canEnter: () => !modalOpen && !atlas?.open && !vehiclePickerOpen,
+  groundHeightAt: getGroundHeight,
+  onChange: (active) => {
+    clearDriveInputs();
+    if (active) {
+      exitShowcase();
+      closeHudPanel();
+      speed = 0;
+      slideSpeed = 0;
+      steerAngle = 0;
+      if (audio.ready) { audio.setEngine(0, 0, false); audio.playSkid(0); }
+    } else {
+      camHeadingLag = heading;
+      camera.clearViewOffset();
+      cameraFov = BASE_FOV;
+      camera.fov = BASE_FOV;
+      camera.updateProjectionMatrix();
+      desiredCameraPosition(camera.position);
+      lookAtTarget.copy(car.position).y += ACTIVE_CAMERA_PRESET.lookHeight;
+      camera.lookAt(lookAtTarget);
+    }
+    const hud = document.getElementById('freeCameraHud');
+    if (hud) hud.hidden = !active;
+    canvas.dataset.freeCamera = active ? 'on' : 'off';
+  }
+});
+freeCamera.position = camera.position.clone();
+freeCamera.attach(window);
+window.__freeCamera = freeCamera;
 
 const clamp = (v, min, max) => Math.min(Math.max(v, min), max);
 const Y_AXIS = new THREE.Vector3(0, 1, 0);
@@ -456,7 +491,7 @@ function applyMood(mood) {
   const immediate = currentMood === mood || reduceMotionQuery?.matches;
   currentMood = mood;
   const ctx = { sun, sunOffset: SUN_OFFSET, ambientLight, hemiLight,
-    scene, renderer, lens: streetlightLens(), applySky: applySkyMood };
+    scene, renderer, lens: streetlightLens(), applySky: applySkyMood, postfx };
   changeAtmosphere(ctx, () => {
     setStylizeMood(mood, ctx);
     setStreetlightMood(mood);
@@ -498,8 +533,9 @@ function syncAreaLamps(mood) {
 }
 
 function updateNightLights() {
-  if (villageActive !== (car.position.z>205)) {
-    villageActive=car.position.z>205;
+  const focusPos = freeCamera.active ? freeCamera.position : car.position;
+  if (villageActive !== (focusPos.z>205)) {
+    villageActive=focusPos.z>205;
     syncAreaLamps(currentMood);
   }
   if (!vehicle || !vehicle.headlights || vehicle.headlights.length < 2) return;
@@ -1110,13 +1146,24 @@ function updateAudio() {
 const DUST_EMIT_INTERVAL = 0.085;
 let dustTimer = 0;
 
-// 草地和碎石土路会留下车辙/扬尘；铺装主路、停车框和 GARAGE 水泥台上不冒土。
+// 草地和碎石土路会留下车辙/扬尘；铺装主路、内环木桥面、停车框和 GARAGE 水泥台上不冒土。
 function isOnGrass(x, z) {
   if (isOnTurnaround(x, z)) return false;
   const road = getRoadInfoAt(x, z);
-  if (road && road.onRoad && road.kind === 'main') return false;
+  if (road && road.onRoad && (road.kind === 'main' || road.kind === 'wood')) return false;
   return !isInParkingZone(x, z, 0.7) &&
     !(Math.abs(x - GARAGE_X) < GARAGE_PAD_HALF_W && Math.abs(z - GARAGE_Z) < GARAGE_PAD_HALF_D);
+}
+
+// 车辙只由后轮产生；后轮仍在桥面或车身仍在桥上时不衔接轨迹，避免车辙画回木板上。
+function isTrackOnSoftGround(x, z, heading, wheelOffsets = spec.wheelOffsets) {
+  if (!isOnGrass(x, z)) return false;
+  const c = Math.cos(heading), s = Math.sin(heading);
+  for (let i = 2; i < wheelOffsets.length; i++) {
+    const [lx, lz] = wheelOffsets[i];
+    if (!isOnGrass(x + lx * c + lz * s, z - lx * s + lz * c)) return false;
+  }
+  return true;
 }
 
 // 把车身局部轮心旋到世界坐标：x' = lx*cos + lz*sin，z' = -lx*sin + lz*cos。
@@ -1132,7 +1179,7 @@ function emitWheelDust(intensity, fourWheels = false, surface = 'grass') {
   for (const [lx, lz] of spots) {
     const dx = car.position.x + lx * c + lz * s;
     const dz = car.position.z - lx * s + lz * c;
-    dust.emit(dx, dz, intensity, getTerrainHeightAt(dx, dz), surface);
+    if (isOnGrass(dx, dz)) dust.emit(dx, dz, intensity, getTerrainHeightAt(dx, dz), surface);
   }
 }
 
@@ -1182,6 +1229,7 @@ function updateSunShadow() {
   shadowRight.set(SUN_OFFSET.z, 0, -SUN_OFFSET.x).normalize();
   shadowUp.crossVectors(SUN_OFFSET, shadowRight).normalize();
   const target = sun.target.position.copy(car.position);
+  if (freeCamera.active) target.copy(freeCamera.position);
   const x = target.dot(shadowRight);
   const y = target.dot(shadowUp);
   target.addScaledVector(shadowRight, Math.round(x / step) * step - x);
@@ -2006,7 +2054,7 @@ function resetWorld() {
 const forward = new THREE.Vector3();
 
 function updateDriving(dt) {
-  if (modalOpen) return;
+  if (modalOpen || freeCamera.active) return;
 
   readGamepad();
   const throttle = clamp(
@@ -2119,7 +2167,7 @@ function updateDriving(dt) {
   if (!riverDrive.wet) updateDrivingDust(dt, throttle, clamp(Math.abs(speed) / Math.max(1, drive.maxSpeed), 0, 1), effectiveAccel, brakingInput);
   tracks.sample({
     x: car.position.x, z: car.position.z, heading, speed,
-    onGrass: !riverDrive.wet && isOnGrass(car.position.x, car.position.z), wheelOffsets: spec.wheelOffsets,
+    onGrass: !riverDrive.wet && isTrackOnSoftGround(car.position.x, car.position.z, heading), wheelOffsets: spec.wheelOffsets,
     groundYAt: getTerrainHeightAt
   });
 }
@@ -2136,24 +2184,28 @@ function animate(dt) {
   dust.update(dt);
   tracks.update(dt);
   updateTrees(dt);
-  updateNodeProximity(dt);
+  if (freeCamera.active) freeCamera.update(dt);
+  else updateNodeProximity(dt);
 
-  updateCamera(dt);
+  if (freeCamera.active) camera.clearViewOffset();
+  else updateCamera(dt);
   garage?.trackCar(car.position, showcaseView?.garage ? 1 - showcaseBlend : 1);
   updateShowcases(camera.position,scene.fog.far);
   if (garageModelRoot) garageModelRoot.visible = camera.position.distanceTo(garageModelRoot.position) < scene.fog.far + 24;
+  const focusPos = freeCamera.active ? freeCamera.position : car.position;
   const {along,across}=projectMotion(speed,slideSpeed,{pitch:terrainPitch,roll:terrainRoll});
-  updateWorld(car.position,forward.x*along+forward.z*across,forward.z*along-forward.x*across);
-  updateMeadow(camera.position, car.position);
-  updateWoodland(camera.position);
-  updateTreeFocus(car.position,camera);
+  if (freeCamera.active) updateWorld(focusPos, 0, 0);
+  else updateWorld(focusPos, forward.x*along+forward.z*across, forward.z*along-forward.x*across);
+  updateMeadow(camera.position, focusPos);
+  updateWoodland(focusPos);
+  updateTreeFocus(focusPos,camera);
   updateAudio();
   // 所有移动/转向/碰撞修正都已完成：先把 car 整棵子树（含车底 AO 与四轮暗斑）
   // 的世界矩阵一次性刷到最新，再同步平行光。阴影贴片与车轮共用同一帧矩阵，
   // 不存在跨帧 lerp，也不存在"车先动、影子后动"的 1 帧延迟。
   updateAtmosphere(dt, reduceMotionQuery?.matches);
   updateDecor?.();
-  updateWildlife(car.position, renderer.domElement.height);
+  updateWildlife(focusPos, renderer.domElement.height);
   updateNightLights();
   if (postfx) postfx.begin();
   car.updateMatrixWorld(true);

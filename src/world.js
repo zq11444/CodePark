@@ -1,32 +1,13 @@
 import * as THREE from 'three';
 import { pavedDistance } from './pass.js';
-import { CROSSINGS, cropAt, deepWoods } from './regions.js';
+import { cropAt, deepWoods } from './regions.js';
 import { EXTENT, TILE, trailDistance } from './forest-floor.js';
 import { TERRAIN_HALF, smoothstep } from './terrain.js';
+import { buildInnerBridgeArt } from './inner-bridge-art.js';
 
-// Painted timber markers make the two dry crossings legible in the headlights.
+// Inner-loop crossings carry arched countryside timber bridges instead of causeway posts.
 export function markCrossings(scene,floor,samples,register) {
-  const causeways=CROSSINGS.filter(x=>Math.abs(x)===160);
-  const posts=new THREE.InstancedMesh(new THREE.BoxGeometry(),new THREE.MeshStandardMaterial(),24*causeways.length);
-  const dummy=new THREE.Object3D(), color=new THREE.Color();
-  let index=0;
-  for (const center of causeways) {
-    const row=samples.reduce((a,b)=>Math.abs(a.x-center)<Math.abs(b.x-center)?a:b);
-    for (const dx of [-3.1,3.1]) for (const dz of [-6,-2,2,6]) {
-      const x=center+dx,z=row.z+dz,y=floor.heightAt(x,z);
-      register(x,z,.13,'guidepost');
-      for (const [h,w,mid,tint] of [[.78,.19,.31,0x784830],[.16,.2,.78,0xffe2a6],[.12,.21,.92,0xb6492a]]) {
-        dummy.position.set(x,y+mid,z);
-        dummy.scale.set(w,h,w);
-        dummy.updateMatrix();
-        posts.setMatrixAt(index,dummy.matrix);
-        posts.setColorAt(index++,color.setHex(tint));
-      }
-    }
-  }
-  posts.name='Crossing_Timber';
-  posts.castShadow=posts.receiveShadow=true;
-  scene.add(posts);
+  return buildInnerBridgeArt(scene,floor,samples,register);
 }
 
 // Pre-bin immobile circles and boxes by their full footprint. Queries smaller than a

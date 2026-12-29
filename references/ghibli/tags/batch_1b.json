@@ -1,0 +1,21 @@
+[
+  {"id": 41, "cats": ["water", "forest"], "time": "day", "score": 2},
+  {"id": 42, "cats": ["sky", "water"], "time": "day", "score": 1},
+  {"id": 43, "cats": ["sky", "water"], "time": "sunset", "score": 3},
+  {"id": 45, "cats": ["sky"], "time": "day", "score": 1},
+  {"id": 47, "cats": ["town"], "time": "day", "score": 1},
+  {"id": 48, "cats": ["town", "forest"], "time": "day", "score": 2},
+  {"id": 49, "cats": ["town", "sky"], "time": "day", "score": 2},
+  {"id": 50, "cats": ["forest"], "time": "day", "score": 2},
+  {"id": 51, "cats": ["grass", "town", "sky"], "time": "day", "score": 3},
+  {"id": 52, "cats": ["grass", "town", "forest"], "time": "day", "score": 2},
+  {"id": 61, "cats": ["grass", "forest"], "time": "day", "score": 2},
+  {"id": 62, "cats": ["forest", "sky"], "time": "day", "score": 2},
+  {"id": 67, "cats": ["sky", "town"], "time": "day", "score": 1},
+  {"id": 68, "cats": ["forest", "grass", "sky"], "time": "day", "score": 2},
+  {"id": 69, "cats": ["forest"], "time": "day", "score": 2},
+  {"id": 70, "cats": ["forest"], "time": "day", "score": 1},
+  {"id": 71, "cats": ["forest", "grass"], "time": "day", "score": 2},
+  {"id": 75, "cats": ["forest", "grass"], "time": "day", "score": 3},
+  {"id": 79, "cats": ["water", "forest"], "time": "overcast", "score": 2}
+]

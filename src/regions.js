@@ -2,7 +2,6 @@ import { smoothstep } from './terrain.js';
 
 export const LAKE = { x:0, z:-405, rx:90, rz:57, level:16 };
 export const VILLAGE = { x:-60, z:350, level:11 };
-export const CROSSINGS = [-360,-160,160,360];
 export const crossingDistance = x=>Math.min(Math.abs(Math.abs(x)-160),Math.abs(Math.abs(x)-360));
 
 export const SIGNS = [
@@ -39,8 +38,8 @@ export function villageWeight(x,z) {
   return 1-smoothstep(0,46,Math.max(Math.abs(x+60)-66,Math.abs(z-350)-30));
 }
 
-// Rounded country circuit. Keep the street through town, the cropland and
-// both causeways straight. Crossroads join all four sides of the inner loop.
+// Rounded country circuit. Keep the street through town and the cropland
+// straight. Crossroads join all four sides of the inner loop.
 export function avenueX(z) {
   return 360 + 5*Math.sin(z*.045)*smoothstep(13,38,z)*(1-smoothstep(50,100,z));
 }
