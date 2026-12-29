@@ -186,11 +186,35 @@ function checkWheelHeights(surfaces) {
   }
 }
 
+function checkTrailExit(world) {
+  const [x, z] = env.roadSamples.at(-1);
+  const trailStart = env.TRAIL_START;
+  assert.equal(world.getObjectByName('MainRoad_EndPad'), undefined);
+  assert.equal(env.isOnTurnaround(x, z - 4), false);
+  const paint = world.getObjectByName('MainRoad_Markings').geometry.attributes.position;
+  for (let i = 0; i < paint.count; i++) {
+    assert.ok(paint.getZ(i) < trailStart, 'markings must stop before gravel');
+  }
+  for (const dx of [-2, 0, 2]) {
+    let previous = env.getTerrainHeightAt(x + dx, trailStart - 1);
+    for (let i = 0; i <= 120; i++) {
+      const pz = trailStart - 1 + i * .05;
+      const info = env.getRoadInfoAt(x + dx, pz);
+      assert.ok(info.onRoad);
+      assert.equal(info.kind, pz < trailStart ? 'main' : 'gravel');
+      const height = env.getTerrainHeightAt(x + dx, pz);
+      assert.ok(Math.abs(height - previous) < .02, 'step at loop entrance');
+      previous = height;
+    }
+  }
+}
+
 test('wheel heights match independent vertical ray hits on asphalt, gravel and pads', () => {
-  checkWheelHeights([terrain, main, gravel, mesh('MainRoad_EndPad'), mesh('ReservedGaragePad')]);
+  checkWheelHeights([terrain, main, gravel, mesh('ReservedGaragePad')]);
+  checkTrailExit(scene);
 });
 
-test('parking bays stay below their markings and the turnaround stays clear of grass', () => {
+test('parking bays stay below their markings and the trail entrance stays clear of props', () => {
   for (const node of TIMELINE_NODES) {
     for (let x = -3.6; x <= 3.6; x += 0.1) {
       for (let z = -3; z <= 3; z += 0.1) {
@@ -199,7 +223,8 @@ test('parking bays stay below their markings and the turnaround stays clear of g
     }
   }
   const [x, z] = env.roadSamples.at(-1);
-  assert.ok(env.isInExcludedArea(x + 5, z));
+  assert.ok(env.isInExcludedArea(x + 2.5, z));
+  assert.ok(!env.isInTrailEntrance(x + 5, z));
 });
 
 // After cancelling interior edges, all three meshes must have just one outer
@@ -265,8 +290,11 @@ test('the Blender roads load, follow the terrain and drive on the rendered trian
   checkClearance(surfaces, [get('MainRoad_Markings'), get('MainRoad_StartMarking')]);
   checkWheelHeights([get('Terrain_Heightfield'), ...surfaces]);
   const [x, z] = env.roadSamples.at(-1);
-  assert.ok(env.isOnTurnaround(x + 5, z));
-  assert.ok(!env.isOnTurnaround(x + 6.5, z));
+  checkTrailExit(world);
+  assert.ok(Math.abs(verge(x, z - .5) + .5) < .02);
+  for (const side of [-1,1]) {
+    assert.ok(verge(x + side * 3.6, z - 3) > 0, 'no turning bulb beyond the lane');
+  }
   const ray = new THREE.Raycaster(new THREE.Vector3(), new THREE.Vector3(0, -1, 0));
   for (const side of [-1, 1]) {
     for (const r of [5.79, 5.824]) {

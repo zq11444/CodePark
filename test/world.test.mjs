@@ -451,7 +451,7 @@ check(`whole road has no kink (max ${maxTurn.toFixed(1)}deg)`, maxTurn < 26);
 
 // ---------- 8. 道路净空：障碍/岩石/树/积木不得压在公路或停车框 ----------
 const clearFns = [
-  'nearRoad', 'isInGaragePad', 'isInStartRoundabout', 'isInEndRoundabout', 'isInShowcaseBoard',
+  'nearRoad', 'isInGaragePad', 'isInStartRoundabout', 'isInTrailEntrance', 'isInShowcaseBoard',
   'isInParkingZone', 'isInExcludedArea', 'canPlaceProp', 'findClearSpot'
 ]
   .map((name) => {

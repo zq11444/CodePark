@@ -230,26 +230,6 @@ def shoulder_point(row, s, d):
     return p + normal*d
 
 
-def return_arrow(samples, seam):
-    # Painted U-turn at the far end. Keep the full disc driveable.
-    center = xy(samples[-1])
-    forward = (center-xy(samples[seam])).normalized()
-    across = left(forward)
-
-    def v(x, z):
-        return paint.vertex(center+across*x+forward*z, .06, (.63,.61,.52))
-
-    radius, w = 1.08, .125
-    prev = [v(radius-w,-1.52), v(radius+w,-1.52)]
-    for i in range(33):
-        a = i*pi/32
-        pair = [v(r*cos(a), .42+r*sin(a)) for r in (radius-w, radius+w)]
-        paint.bridge(prev, pair)
-        prev = pair
-    paint.bridge(prev, [v(-radius+w,-.71), v(-radius-w,-.71)])
-    paint.faces.append((v(-radius-.49,-.71), v(-radius,-1.55), v(-radius+.49,-.71)))
-
-
 def starting_grid():
     """Drape each checker and the strokes of the START stencil on the actual crown."""
     sheet = BVHTree.FromPolygons(asphalt.points, asphalt.faces, all_triangles=True)
@@ -297,10 +277,16 @@ def starting_grid():
 
 def build_main():
     samples = plan["main"]["samples"]
-    first, last = plan["joinRow"], len(samples)-10
+    first, last = plan["joinRow"], len(samples)-1
     rows = list(reversed(turn_pad(samples, first, -1, 5.78)))
-    rows.extend(smooth_sections(samples, first, last))
-    rows.extend(turn_pad(samples, last, 1, 5.15))
+    rows.extend(smooth_sections(samples, first, last-1))
+    rows.append(section(samples, last))
+    # Let the crown run out on the compacted gravel before the terrain takes over.
+    trail = plan["trailStart"]
+    for row in rows:
+        taper = smooth((row.point(0).y - trail + 1.5) / 4)
+        row.height -= .042 * taper
+        row.crown *= 1 - taper
     mouth = {}
     junction = plan["main"]["junctionIndex"]
     width = plan["main"]["shoulder"]
@@ -309,13 +295,15 @@ def build_main():
         # A shallow crown and two broad, slightly polished wheel paths per lane.
         strip = []
         for t in (-1, -.91, -.76, -.56, -.32, -.12, 0, .12, .32, .56, .76, .91, 1):
-            if strip and j in (0, len(rows)-1):
+            if strip and j == 0:
                 strip.append(strip[0])
                 continue
             lane = .94 + .095*cos(t*4*pi+.2*sin(j*.2)) - .14*abs(t)**8
             shade = 1 + (lane-1)*row.crown/.024 + .024*sin(j*.14+3*t)
             y = row.height + row.crown*(1-t*t)
-            strip.append(asphalt.vertex(row.point(t), y, tone((.069,.09,.125), shade)))
+            p = row.point(t)
+            base = blend((.069,.09,.125), (.38,.239,.119), smooth((p.y-trail+1.25)/3))
+            strip.append(asphalt.vertex(p, y, tone(base, shade)))
         if previous:
             asphalt.bridge(previous, strip)
         previous = strip
@@ -327,13 +315,13 @@ def build_main():
             fade = smooth((4-dist)/2)
             # Roll the asphalt edge down into the meadow, except at the dirt fork.
             end = shoulder_point(row, side, width)
-            low = max(ground(end)+.012, row.height-.027) + fade*.018
+            low = max(ground(end)+min(.012, row.height*.6), row.height-.027) + fade*.018
             if dist <= 4:
                 mouth[junction-row.index] = (end, low)
             band = [
                 shoulder.vertex(row.edges[side][0], row.height, (.049,.057,.07)),
                 shoulder.vertex(shoulder_point(row, side, width*.58),
-                                row.height-.01+fade*.006, (.036,.041,.05)),
+                                row.height-min(.01, row.height*.25)+fade*.006, (.036,.041,.05)),
                 shoulder.vertex(end, low, blend((.023,.028,.033), (.28,.21,.127), fade))]
             if side < 0:
                 band.reverse()
@@ -345,13 +333,16 @@ def build_main():
             line = [paint.vertex(shoulder_point(row, side, -d), row.height+.008+row.crown*.13, WHITE)
                     for d in (.235+side*.054, .235-side*.054)]
             if last_paint and dist >= 4 and last_dist >= 4:
-                paint.bridge(last_paint, line)
+                if row.point(0).y < trail - 2:
+                    paint.bridge(last_paint, line)
                 skirt.bridge(last_skirt, wall)
                 if dist > 5 and last_dist > 5:
                     next_bloom = meadow(rows[j-1], row, side, width, next_bloom)
             last_paint, last_skirt, last_dist = line, wall, dist
     # Dashes are measured along the road, including the bend into each hill.
     for i in range(plan["startRow"]+4, last-1, 5):
+        if samples[i+2]["z"] > trail - 4:
+            break
         prev = None
         for row in smooth_sections(samples, i, i+2):
             pair = [paint.vertex(shoulder_point(row, s, .059-samples[i]["halfWidth"]),
@@ -359,7 +350,6 @@ def build_main():
             if prev:
                 paint.bridge(prev, pair)
             prev = pair
-    return_arrow(samples, last)
     return mouth
 
 

@@ -9,7 +9,7 @@ export const EXTENT = Math.ceil((WORLD_SIZE / 2 - TERRAIN_HALF) / TILE) * TILE +
 const edgeOf = (x,z) => Math.max(Math.abs(x), Math.abs(z));
 const mix = (a,b,t) => a + (b-a)*t;
 
-// A rounded loop and a spur running north from the last cinema's turning pad.
+// A rounded loop and a spur continuing north from the last cinema.
 // Hold the east and west legs straight across the river.
 export function trailDistance(x,z) {
   const warp = smoothstep(0,60,Math.abs(z+78));

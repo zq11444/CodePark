@@ -135,7 +135,7 @@ if (!api) {
     (0, eval)('const isInPondReserve = globalThis.__pondApi.isInPondReserve;\n' +
       'const isPondEnabled = globalThis.__pondApi.isPondEnabled;\n' +
       'const isInStartRoundabout = () => false; const isInParkingZone = () => false;\n' +
-      'const isInEndRoundabout = () => false;\n' +
+      'const isInTrailEntrance = () => false;\n' +
       'const isInShowcaseBoard = () => false; const isInGaragePad = () => false;\n' +
       exclusionMatch[0].replace('export ', '') + '\nglobalThis.__pondExclusion = isInExcludedArea;');
     isInExcludedArea = globalThis.__pondExclusion;

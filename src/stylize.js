@@ -574,6 +574,31 @@ const FRAG_BODY = /* glsl */`
     baseColor = mix(baseColor, uPalette[2], .51 * (1.0 - lightBand));
     term = .74 + .26 * lightBand;
   #endif
+  #ifdef TRAIL_EXIT
+    // Project compacted gravel across the asphalt ribbon and both terrain grids.
+    float mouth = 0.;
+    vec2 exitXZ = vStylWorldPos.xz - TRAIL_EXIT;
+    if (abs(exitXZ.x) < 4.8 && exitXZ.y > -3. && exitXZ.y < 8.) {
+      vec2 q = vStylWorldPos.xz;
+      float wash = texture2D(uCoverage, q * vec2(.205,.145)).r;
+      float grit = texture2D(uCoverage, mat2(.43,.32,-.32,.43) * q + wash * .052).r;
+      float grain = .62 * wash + .38 * grit;
+      float across = abs(exitXZ.x - .16 * pow(clamp(-exitXZ.y,0.,2.), 2.));
+      float track = 1. - smoothstep(.08, .43, abs(across - .98 + .09 * wash));
+      float worn = exitXZ.y + .85 * (grain - .5) + .38 * smoothstep(1.7,2.6,across) - .23 * track;
+      mouth = smoothstep(-1.9, .65, worn) * (1. - smoothstep(4., 8., exitXZ.y));
+      #ifdef MEADOW_GROUND
+        mouth *= 1. - smoothstep(2.35, 3.05, across + .35 * (grain - .5));
+      #endif
+      vec3 gravel = mix(vec3(.17,.15,.12), vec3(.53,.343,.173), smoothstep(-.85, 2.75, worn));
+      gravel *= .89 + .23 * grain + .08 * grit - .11 * track;
+      baseColor = mix(baseColor, gravel, mouth);
+      lampColor = mix(lampColor, gravel, mouth);
+      N = normalize(mix(N, vec3(0.,1.,0.), mouth * .94));
+      lampNormal = mix(lampNormal, N, mouth);
+      term = mix(term, smoothstep(uTermLow, uTermHigh, uLightDir.y), mouth);
+    }
+  #endif
   #ifdef CULTIVATED
     vec2 cropXZ=vStylWorldPos.xz;
     float breeze=texture2D(uCoverage,cropXZ*vec2(.029,.069)-uSkyTime*vec2(.042,.021)).r;
@@ -660,7 +685,11 @@ const FRAG_BODY = /* glsl */`
     // The existing blade gradient also encodes how exposed the tip is.
     nightGlow *= .36 + .55 * smoothstep(.76, 1.22, diffuseColor.g);
   #elif defined(MEADOW_GROUND)
-    nightGlow *= .61;
+    #ifdef TRAIL_EXIT
+      nightGlow *= mix(.61, 1., mouth);
+    #else
+      nightGlow *= .61;
+    #endif
   #endif
   // Vault occlusion and warm pools from paired tunnel lights, independent
   // of the moving sun shadow map. Keep headlight contrast after dark.

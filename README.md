@@ -94,7 +94,7 @@ node --test test/hamlet.test.mjs
 
 ### 景观公路
 
-当前道路原稿是 [codepark-meadow.blend](resources/terrain/codepark-meadow.blend)。主路和两端回车区采用草甸野花路肩，沥青外侧留有 5.8 厘米的倒角。模型中的地形仅供对照，网页使用游戏自己的高度场。主路、倒角和支路的实际三角面同时用于车轮高度采样。浏览器加载 [codepark-road.glb](assets/environment/codepark-road.glb) 和本地沥青纹理。模型缺失或路线不匹配时，程序会回退到原有的道路生成方式。
+当前道路原稿是 [codepark-meadow.blend](resources/terrain/codepark-meadow.blend)。主路起点保留回车区，北端经过放映车后逐渐收窄，从沥青过渡到乡间环线的碎石土路。两侧是草甸野花，沥青外缘留有 5.8 厘米的倒角。模型中的地形仅供对照，网页使用游戏自己的高度场。主路、倒角和支路的实际三角面同时用于车轮高度采样。浏览器加载 [codepark-road.glb](assets/environment/codepark-road.glb) 和本地沥青纹理。模型缺失或路线不匹配时，程序会回退到原有的道路生成方式。
 
 在 Blender 里编辑并保存原稿后，在仓库根目录重新导出。保留各对象名称、顶点色和自定义属性。若编辑木栏的顶点，需同步更新 `Parkway_Rails` 上的 `segments` 碰撞线段。
 
