@@ -1,5 +1,6 @@
 import { buildPass } from './pass-scenery.js';
 import { driveHeight, pavedDistance } from './pass.js';
+import { INNER_DECK_HALF_WIDTH, bridgeX, innerBridgeDeckAt } from './inner-bridges.js';
 import { buildCountryside } from './countryside.js';
 import * as THREE from 'three';
 import { orchardMeshes, buildOrchardHorizon } from './orchard.js';
@@ -157,6 +158,12 @@ export function getTerrainNormalAt(x, z) {
 }
 
 export function getRoadInfoAt(x, z) {
+  const innerBridge = innerBridgeDeckAt(x, z);
+  if (innerBridge) {
+    const distance = Math.abs(x - bridgeX(innerBridge, z - innerBridge.z));
+    return { kind: 'wood', road: 'inner-bridge', sample: { halfWidth: INNER_DECK_HALF_WIDTH, shoulder: 0 },
+      distance, edgeDistance: distance - INNER_DECK_HALF_WIDTH, onRoad: true };
+  }
   if (Math.max(Math.abs(x),Math.abs(z)) > GROUND_SIZE/2 ||
       (z >= TRAIL_START && Math.abs(x - endRound.x) < 5)) {
     const distance = trailDistance(x,z);

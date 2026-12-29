@@ -817,6 +817,27 @@ body:has(.node-card.is-visible) :is(.quick, .gauge) { visibility: hidden; }
   text-overflow: ellipsis;
 }
 
+/* 桌面自由观察提示胶囊，触屏端不显示 */
+.free-camera-hud {
+  position: fixed;
+  top: calc(var(--edge, 20px) + 58px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 30;
+  padding: 8px 16px;
+  border-radius: 999px;
+  background: rgba(22, 37, 40, .78);
+  color: #f2e8d4;
+  font-size: 13px;
+  letter-spacing: .03em;
+  pointer-events: none;
+  box-shadow: 0 4px 18px rgba(0, 0, 0, .22);
+}
+.free-camera-hud[hidden] { display: none; }
+@media (pointer: coarse), (max-width: 820px) {
+  .free-camera-hud { display: none !important; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

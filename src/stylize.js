@@ -31,34 +31,34 @@ const PALETTE = {
 // ------------------------------------------------------------
 export const MOODS = {
   day: {
-    label: '晴昼',
-    lightColor: 0xfff4e0, shadowTint: 0x8fa2c4, groundTint: 0x9fb56e,
+    label: '晴昼', bloom: 0.16,
+    lightColor: 0xfff4e0, shadowTint: 0x829fae, groundTint: 0x96ad72,
     ambient: 0xc8d9f0, ambientStrength: 0.24, bounceStrength: 0.34,
     sunColor: 0xfff4e0, sunIntensity: 1.5, sunOffset: [42, 38, 22],
     fog: 0x9acbe2, fogNear: 58, fogFar: 280, background: 0x9fc8e8, exposure: 1.0,
     headlight: 0, lamp: 0,
     ambientLight: 0.42, hemiSky: 0xdcecff, hemiGround: 0x8fa87c, hemiIntensity: 0.9,
-    sky: { top: '#1059af', upper: '#197bc4', mid: '#47ace2', warm: '#94dafa', horizon: 0xcfe9f7 }
+    sky: { top: '#007fb5', upper: '#198fc4', mid: '#47addb', warm: '#94d9ed', horizon: 0xcfe9f4 }
   },
   sunset: {
-    label: '傍晚',
+    label: '傍晚', bloom: 0.22,
     lightColor: 0xffd5ae, shadowTint: 0x68739f, groundTint: 0x83945c,
     ambient: 0x8794bd, ambientStrength: 0.20, bounceStrength: 0.28,
     sunColor: 0xffd5ae, sunIntensity: 1.25, sunOffset: [40, 26, 22],
     fog: 0xdca58f, fogNear: 75, fogFar: 250, background: 0x57608f, exposure: 1.02,
     headlight: 0.25, lamp: 0.18,
     ambientLight: 0.32, hemiSky: 0xffdfc0, hemiGround: 0x829677, hemiIntensity: 0.8,
-    sky: { top: '#342966', upper: '#624881', mid: '#c56784', warm: '#ff9661', horizon: 0xf0a978 }
+    sky: { top: '#343b63', upper: '#62627f', mid: '#b47f91', warm: '#fbbd89', horizon: 0xefbd98 }
   },
   night: {
-    label: '夜色',
-    lightColor: 0x9db2e2, shadowTint: 0x2e3860, groundTint: 0x3e4a70,
+    label: '夜色', bloom: 0.32,
+    lightColor: 0x9db2e2, shadowTint: 0x2b435f, groundTint: 0x3e4a70,
     ambient: 0x4a5a90, ambientStrength: 0.20, bounceStrength: 0.20,
     sunColor: 0xa8bce8, sunIntensity: 0.55, sunOffset: [-32, 30, -18],
     fog: 0x2b3765, fogNear: 48, fogFar: 192, background: 0x121a30, exposure: 1.10,
     headlight: 1.0, lamp: 1.0,
     ambientLight: 0.14, hemiSky: 0x4a5a90, hemiGround: 0x1e2742, hemiIntensity: 0.35,
-    sky: { top: '#040921', upper: '#0d1543', mid: '#202961', warm: '#3c5088', horizon: 0x46588c }
+    sky: { top: '#0d2242', upper: '#17365e', mid: '#234a70', warm: '#3b6089', horizon: 0x4b6c91 }
   }
 };
 
@@ -625,12 +625,12 @@ const FRAG_BODY = /* glsl */`
   vec2 cloudXZ = vStylWorldPos.xz - uLightDir.xz * vStylWorldPos.y / max(.28,uLightDir.y);
   vec2 drift = vec2(.82,.57) * uSkyTime * 1.15;
   float cloud = texture2D(uCoverage, (cloudXZ - drift) / 158.0).r;
-  float cover = cloud * dot(uSkyWeights, vec3(.39,.31,.085));
+  float cover = cloud * dot(uSkyWeights, vec3(.43,.31,.085));
   // Skylight fills moon shadows. Local lamps are added separately below.
   shadowMask = mix(shadowMask, 1., .23 * uSkyWeights.z);
   float lit = clamp(term * shadowMask * (1.0-cover), 0.0, 1.0);
 
-  // ---- 亮部：底色 × 暖阳；暗部：底色 × 冷紫 ----
+  // ---- 亮部：底色 × 暖阳；暗部：底色 × 氛围冷色 ----
   vec3 litCol  = baseColor * uLightColor * uLightIntensity;
   vec3 darkCol = baseColor * uShadowTint;
   vec3 shaded  = mix( darkCol, litCol, lit );
@@ -869,6 +869,7 @@ function captureAtmosphere(ctx, apply) {
     [uniforms.uAmbientStrength,'value'], [uniforms.uBounceStrength,'value'],
     ...uniforms.uLamps.value.map(light => [light,'w'])];
   if (ctx.lens) values.push([ctx.lens, 'emissiveIntensity']);
+  if (ctx.postfx) values.push([ctx.postfx, 'bloomStrength']);
   const from = vectors.map(v => v.clone());
   const initial = values.map(([obj,k]) => obj[k]);
   apply();
@@ -938,6 +939,7 @@ export function setStylizeMood(mood, ctx = null) {
     if (ctx.scene.background) ctx.scene.background.setHex(cfg.background);
   }
   if (ctx.renderer) ctx.renderer.toneMappingExposure = cfg.exposure;
+  if (ctx.postfx) ctx.postfx.bloomStrength = cfg.bloom;
   if (ctx.applySky) ctx.applySky(cfg.sky);
   return cfg;
 }

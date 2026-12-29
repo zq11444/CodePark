@@ -90,8 +90,11 @@ function paintBlades(geometry) {
   geometry.computeBoundingBox();
   for (let i = 0; i < pos.count; i++) {
     const t = THREE.MathUtils.smoothstep(pos.getY(i), 0, geometry.boundingBox.max.y);
-    const light = .76 + .46 * t;
-    colors.push(light, light, light);
+    // 根深青绿、中段翠绿、尖梢黄绿；轻染保留色板的大块明暗，避免根部黑点。
+    const root = 1 - THREE.MathUtils.smoothstep(t, 0, .42);
+    const tip = THREE.MathUtils.smoothstep(t, .42, 1);
+    colors.push(1 - .28 * root + .055 * tip,
+      1 - .16 * root + .025 * tip, 1 - .06 * root - .025 * tip);
   }
   geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
 }
@@ -236,7 +239,7 @@ export function buildMeadow(scene, terrain, size, allowed, verge, floor) {
           const taper = d >= 1.35 ? 1 : .56 + .44 * THREE.MathUtils.smoothstep(d, .1, 1.35);
           layer.push(px, pz, tuft * taper, rotation);
         }
-        if (random() < (field ? .044 : .24) && v > (field ? .40 : .26)) {
+        if (random() < (field ? .032 : .16) && v > (field ? .40 : .26)) {
           const color = palette[Math.floor(random() * palette.length)];
           for (let k = 0; k < 3; k++) {
             const px = x + random() - .5, pz = z + random() - .5;
@@ -291,7 +294,7 @@ export function buildMeadow(scene, terrain, size, allowed, verge, floor) {
         if(taper<.15) continue;
         layers[k].push(px,pz,scale*(.68+rand()*.45)*taper,rand());
       }
-      if(!crop && !coarse && v>.4 && rand()<.044) {
+      if(!crop && !coarse && v>.4 && rand()<.032) {
         const color=palette[Math.floor(rand()*palette.length)];
         for(let j=0;j<3;j++) {
           const px=x+rand(),pz=z+rand();

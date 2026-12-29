@@ -144,6 +144,8 @@
         <p>车灯 / 昼夜 / 声音 <kbd>L / T / V</kbd></p>
         <p>查看项目 <kbd>E</kbd></p>
         <p>重置位置 <kbd>R</kbd></p>
+        <p>自由观察（桌面） <kbd>F</kbd> 进入 / 再按 F 或 Esc 返回</p>
+        <p>自由观察：水平飞行 <kbd>WASD</kbd> · 降 / 升 <kbd>Q / E</kbd> · 加速 <kbd>Shift</kbd> · 左键拖动环视 · 昼夜 <kbd>T</kbd></p>
       </div>
       <div class="hud__row--touch">拖动左侧摇杆转向，按住右侧油门前进，按刹车减速。<p>地图 / 声音 <kbd>M / V</kbd></p></div>
       <small>点小地图追踪目的地，红色箭头指向车头。开进停车框即可查看项目。</small>
@@ -162,6 +164,8 @@
         <button class="touch-btn touch-btn--act" id="touchAction" disabled type="button">交互</button>
       </div>
     </div>
+
+    <div class="free-camera-hud" id="freeCameraHud" hidden>自由观察中 · WASD 飞行 · Q/E 升降 · Shift 加速 · 左键环视 · F / Esc 返回跟车</div>
 
     <!-- 探索成就 Toast -->
     <div class="achievement" id="achievement" role="status" aria-live="polite">

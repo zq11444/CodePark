@@ -6,6 +6,7 @@ import { trailDistance } from '../src/forest-floor.js';
 import { WORLD_SIZE } from '../src/terrain.js';
 import { lakeDistance, deepWoods, cropAt, VILLAGE } from '../src/regions.js';
 import { BRIDGES, TUNNEL, pavedDistance } from '../src/pass.js';
+import { INNER_BRIDGES, bridgeX } from '../src/inner-bridges.js';
 
 const canvas = document.querySelector('canvas');
 const c = canvas.getContext('2d', {willReadFrequently:true});
@@ -110,6 +111,15 @@ for(const {x,z} of BRIDGES){
   c.fillStyle='#c05b38';c.fillRect(-x-7,-z-16,14,32);
   for(let j=-14;j<=14;j+=3)path([[-x-5,-z+j],[-x+5,-z+j]],null,'#ffbd76',2);
   for(const dx of [-7,7])path([[-x+dx,-z-16],[-x+dx,-z+16]],null,'#762f20',2);
+}
+// Smaller golden-plank timber bridges on the inner loop, turned along each span.
+for(const b of INNER_BRIDGES){
+  const dx=-(bridgeX(b,10)-bridgeX(b,-10)), dz=-20, angle=Math.atan2(-dx,dz);
+  c.save();c.translate(-b.x,-b.z);c.rotate(angle);
+  path([[-4.8,-11.5],[4.8,-11.5],[4.8,11.5],[-4.8,11.5]],'#d99c48','#8a5632',1.7);
+  for(let j=-9.2;j<=9.3;j+=2.3)path([[-3.9,j],[3.9,j]],null,'#ffd470',1.45);
+  for(const x of [-3.9,3.9])path([[x,-11.3],[x,11.3]],null,'#8a5632',1.2);
+  c.restore();
 }
 c.setLineDash([5,5]);
 path([[-TUNNEL.x,-TUNNEL.z-TUNNEL.half],[-TUNNEL.x,-TUNNEL.z+TUNNEL.half]],null,'#624134',3);

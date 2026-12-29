@@ -1,4 +1,13 @@
 import * as THREE from 'three';
+import { INNER_BRIDGES, bridgeX } from './inner-bridges.js';
+
+// Static quadratic centreline approx x(t) = c0 + c1*t + c2*t^2 (t = worldZ - b.z)
+// from three samples at 0 and ±7 via central difference. Computed once; never updated.
+const INNER_BRIDGE_FIT = INNER_BRIDGES.slice(0, 2).map(b => {
+  const h = 7, x0 = bridgeX(b, 0), xm = bridgeX(b, -h), xp = bridgeX(b, h);
+  const c0 = x0, c1 = (xp - xm) / (2 * h), c2 = (xp - 2 * x0 + xm) / (2 * h * h);
+  return new THREE.Vector4(b.z, c0, c1, c2);
+});
 
 // Only bake the strip spanned by the river. The animated surface samples this
 // height field to follow the terrain triangles, including irregular banks.
@@ -28,6 +37,28 @@ uniform vec4 uBankBounds;
 uniform float uWaterLevel;
 #ifndef MOUNTAIN_LAKE
   uniform vec4 uWheelRipples[12];
+  uniform vec4 uInnerBridgeFit[2];
+
+  // Soft cool ambient shadow cast by the two inner timber bridges onto water.
+  float innerBridgeWaterShade(vec2 xz, float curl) {
+    float shade = 0.0;
+    for (int i = 0; i < 2; i++) {
+      vec4 f = uInnerBridgeFit[i];
+      float t = xz.y - f.x;
+      if (abs(t) > 11.2) continue;
+      float cx = f.y + f.z * t + f.w * t * t;
+      // Lateral half-width cannot exceed 4.95 + max|wave|(0.48); outside this
+      // narrow strip lat == 0, so skip the wave sin() evaluation entirely.
+      float dx = abs(xz.x - cx);
+      if (dx > 5.5) continue;
+      float wave = 0.30 * sin(xz.y * 2.6 + xz.x * 1.7 + curl * 2.0)
+                 + 0.18 * sin(xz.y * 5.7 - xz.x * 3.1);
+      float lat = 1.0 - smoothstep(3.05, 4.95, dx + wave);
+      float lon = 1.0 - smoothstep(8.7, 10.9, abs(t) + 0.4 * wave);
+      shade = max(shade, lat * lon);
+    }
+    return shade;
+  }
 #endif
 
 float riverHash(vec2 p) {
@@ -38,15 +69,16 @@ float riverHash(vec2 p) {
 
 // Staggered, tapered brush strokes. Let small details fade before they alias.
 float ripples(vec2 p, float time) {
-  float pixel = max(.035, .55 * fwidth(p.y));
+  float pixel = max(.035, .55 * max(fwidth(p.x), fwidth(p.y)));
   p.x += floor(p.y) * .61;
   vec2 id = floor(p);
   float r = riverHash(id);
   vec2 d = fract(p) - .5;
-  d.y += .13 * sin(d.x * 5. + r * 31. + time) + (r - .5) * .32;
-  float fade = smoothstep(.25,.85,sin(time * 1.7 + r * 48.));
-  float line = abs(d.y) + d.x*d.x * (1.15 - .65*r);
-  return fade * (1. - smoothstep(.096-pixel,.096+pixel,line)) * min(1.,.096/pixel);
+  d.y += .16 * sin(d.x * 5. + r * 31. + time * .72) + (r - .5) * .32;
+  float fade = smoothstep(.18,.78,sin(time * 1.35 + r * 48.));
+  float taper = 1. - smoothstep(.22,.42,abs(d.x));
+  float line = abs(d.y) + d.x*d.x * (.95 - .5*r);
+  return fade * taper * (1. - smoothstep(.088-pixel,.088+pixel,line)) * min(1.,.088/pixel);
 }
 
 vec3 riverColor(vec3 lit, vec3 world, vec2 uv, vec3 mood, float t, float cloud, inout float opacity) {
@@ -62,13 +94,13 @@ vec3 riverColor(vec3 lit, vec3 world, vec2 uv, vec3 mood, float t, float cloud, 
   float a = sin(p.x * 1.83 + p.y * 3.3 + t * .31);
   float b = sin(p.x * 3.1 - p.y * 4.6 + a * 1.7);
   float curl = a * .6 + b * .4;
-  float band = smoothstep(.12,.22, curl + .25 * sin(p.y * 6. + t));
-  float shallow = 1. - smoothstep(.05,.95,depth + curl * .09);
+  float band = smoothstep(.10,.26, curl + .22 * sin(p.y * 6. + t));
+  float shallow = 1. - smoothstep(.04,.88,depth + curl * .075);
   vec3 shallows = vec3(.095,.73,.53)*mood.x + vec3(.12,.44,.38)*mood.y + vec3(.012,.089,.126)*mood.z;
-  vec3 sky = vec3(.21,.67,1.)*mood.x + vec3(.91,.258,.274)*mood.y + vec3(.074,.105,.29)*mood.z;
+  vec3 sky = vec3(.21,.67,1.)*mood.x + vec3(.672,.319,.270)*mood.y + vec3(.074,.105,.29)*mood.z;
   vec3 light = vec3(.88,1.,1.)*mood.x + vec3(1.,.79,.48)*mood.y + vec3(.46,.67,1.)*mood.z;
   vec3 deep = lit * vec3(.65,.75,.96);
-  deep = mix(deep,vec3(.045,.075,.235) + .23*lit, .88*mood.y);
+  deep = mix(deep,vec3(.072,.058,.176) + .24*lit, .88*mood.y);
   vec3 water = mix(deep, shallows * (1.-cloud), .84 * shallow);
   water = mix(water, sky, (.045 + .46 * grazing + .145 * band + .04 * curl) * (1. - cloud));
   // A broken band of reflected foliage along each bank.
@@ -99,9 +131,10 @@ vec3 riverColor(vec3 lit, vec3 world, vec2 uv, vec3 mood, float t, float cloud, 
   float foamWidth = .045 + .034 * curl + .022 * sin(p.x * 10. + b);
   float edge = 1. - smoothstep(foamWidth,foamWidth+.03,depth);
   float lace = 1. - smoothstep(.009,.036,abs(depth - foamWidth * 2.8 - .045));
-  float foam = edge + lace * smoothstep(-.28,.46,b) * .8;
+  float foam = edge * (.58 + .42 * band) + lace * smoothstep(-.28,.46,b) * .8;
   vec2 flow = p + vec2(.12*b, .06*a);
-  float marks = ripples(flow * vec2(.94,2.3), t) + .43 * ripples(flow * vec2(1.82,4.6), t*.8);
+  float marks = ripples(flow * vec2(.94,2.3), t) * (.68 + .32*shallow)
+              + .38 * ripples(flow * vec2(1.82,4.6), t*.8) * (.3 + .7*shallow);
   // Same azimuths as the sky discs. Break the reflection into short strokes.
   vec2 dir = normalize(view.xz + .0001);
   float sun = max(0.,dot(dir,normalize(vec2(.42,1.))));
@@ -110,6 +143,15 @@ vec3 riverColor(vec3 lit, vec3 world, vec2 uv, vec3 mood, float t, float cloud, 
   float reflection = path * (.18 + .52*band + .33*curl);
   water = mix(water, light, clamp(reflection * (.32 + grazing), 0., .85));
   float shine = marks * (.47 + .82*path) + foam * .74;
+  #ifndef MOUNTAIN_LAKE
+    float bridgeShade = innerBridgeWaterShade(world.xz, curl);
+    if (bridgeShade > 0.002) {
+      // ~45-50% linear brightness drop at span heart, cool sky-bounce tint;
+      // edges stay transparent and a little water glint survives underneath.
+      water *= mix(vec3(1.0), vec3(0.50, 0.57, 0.67), bridgeShade);
+      shine *= 1.0 - 0.62 * bridgeShade;
+    }
+  #endif
   #ifndef MOUNTAIN_LAKE
     // Expanding rings travel with the surface, so there are no floating decals.
     if(detail > .01 && depth > .01) {
@@ -143,11 +185,14 @@ export function paintRiver(material, heightAt, size, samples, radius, level=0, c
   material.onBeforeCompile = shader => {
     compile(shader);
     shader.uniforms.uWaterLevel = { value: level };
-    if(!level) shader.uniforms.uWheelRipples = { value: material.userData.ripples };
+    if(!level) {
+      shader.uniforms.uWheelRipples = { value: material.userData.ripples };
+      shader.uniforms.uInnerBridgeFit = { value: INNER_BRIDGE_FIT };
+    }
     shader.uniforms.uBanks = { value: map };
     shader.uniforms.uBankBounds = { value: bounds };
     shader.fragmentShader = shader.fragmentShader.replace('#include <common>', '#include <common>\n' + riverShader);
   };
-  material.customProgramCacheKey = () => key + ':river-v2';
+  material.customProgramCacheKey = () => key + ':river-v3';
   material.addEventListener('dispose', () => map.dispose());
 }

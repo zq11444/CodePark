@@ -27,7 +27,7 @@ function cloudBelt() {
       puffs.push([x+t*w,base-h*rise*(.34+rand()*.34),w*r,h*r*1.22]);
     }
     puffs.push([x+peak*w,base-h*.64,w*.24,h*.36]);
-    oval(x,base,w*1.18,h*.115,104);
+    oval(x,base,w*1.18,h*.08,104);
     for (const [cx,cy,rx,ry] of puffs) {
       oval(cx,(cy+base)/2,rx,Math.abs(cy-base)/2+ry*.4,170);
       oval(cx,cy,rx,ry,255);
@@ -44,10 +44,10 @@ function cloudBelt() {
     for (let i=0;i<36;i++) {
       const t=rand()*2-1;
       const r=.12+rand()*.21;
-      oval(x+w*t,base-h*rand()*.17,w*r,h*r*(1-Math.abs(t)*.65),118+rand()*38);
+      oval(x+w*t,base-h*rand()*.13,w*r,h*r*.7*(1-Math.abs(t)*.65),118+rand()*38);
     }
     for (let i=0;i<24;i++) {
-      oval(x+w*(rand()*2-1),base+h*(rand()*.14-.07),w*(.04+rand()*.31),1+rand()*3,94+rand()*40);
+      oval(x+w*(rand()*2-1),base+h*(rand()*.10-.05),w*(.04+rand()*.31),.7+rand()*2.2,94+rand()*40);
     }
     ctx.restore();
     for (let i=0;i<9;i++) {
@@ -150,10 +150,10 @@ void main() {
     dy.x -= round(dy.x);
     vec4 cloud = textureGrad(uBelt,beltUV,dx,dy);
     float level = cloud.r / max(cloud.a,.01);
-    vec3 shadow = palette(vec3(.26,.52,.85),vec3(.29,.127,.23),vec3(.021,.04,.102));
-    vec3 body = palette(vec3(.885,.96,1.09),vec3(1.,.435,.236),vec3(.061,.109,.235));
-    vec3 rim = palette(vec3(1.34,1.28,1.12),vec3(1.46,.845,.444),vec3(.17,.257,.416));
-    vec3 paint = mix(shadow,body,smoothstep(.4,.83,level));
+    vec3 shadow = palette(vec3(.301,.440,.546),vec3(.202,.147,.216),vec3(.021,.04,.102));
+    vec3 body = palette(vec3(.679,.723,.784),vec3(.783,.474,.356),vec3(.061,.109,.235));
+    vec3 rim = palette(vec3(1.34,1.28,1.12),vec3(1.30,.78,.62),vec3(.17,.257,.416));
+    vec3 paint = mix(shadow,body,smoothstep(.52,.88,level));
     paint = mix(paint,rim,smoothstep(.86,.99,level));
     float coverage = cloud.a * smoothstep(.008,.07,altitude) * (1.-smoothstep(.46,.58,altitude));
     float silver = exp(-sun*8.) * uWeights.y;
