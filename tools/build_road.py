@@ -275,6 +275,32 @@ def starting_grid():
             bar(s*(1.99+j*.225)-.071, -.55, .142, .45, tone(AMBER, 1-j*.18), .19)
 
 
+def edge_paint(a, b, side, trail, wear, previous):
+    """Paint to the original inset. Let small flakes break away over the final metres."""
+    if b.point(0).y >= trail - 1.75:
+        return
+    first = shoulder_point(a, side, -.235)
+    last = shoulder_point(b, side, -.235)
+    amount = smooth((b.point(0).y - trail + 5.4) / 3.65)
+    count = max(1, round((last-first).length / .075)) if amount else 1
+    for i in range(1 if previous else 0, count+1):
+        t = i / count
+        centre = first.lerp(last, t)
+        axis = a.edges[side][1].lerp(b.edges[side][1], t) * side
+        y = (a.height + a.crown*.13)*(1-t) + (b.height + b.crown*.13)*t + .008
+        fade = smooth((a.point(0).y*(1-t) + b.point(0).y*t - trail + 5.4) / 3.65)
+        if fade and wear.random() < fade**3 * .29:
+            previous = None
+            continue
+        pigment = tone(WHITE, 1 - fade * wear.uniform(.56, .89)) if fade else WHITE
+        line = [paint.vertex(centre + axis * (s * .054 * (1 - fade * wear.random())), y, pigment)
+                for s in (-1, 1)]
+        if previous:
+            paint.bridge(previous, line)
+        previous = line
+    return previous
+
+
 def build_main():
     samples = plan["main"]["samples"]
     first, last = plan["joinRow"], len(samples)-1
@@ -302,11 +328,12 @@ def build_main():
             shade = 1 + (lane-1)*row.crown/.024 + .024*sin(j*.14+3*t)
             y = row.height + row.crown*(1-t*t)
             p = row.point(t)
-            base = blend((.069,.09,.125), (.38,.239,.119), smooth((p.y-trail+1.25)/3))
+            base = blend((.069,.09,.125), (.38,.239,.119), smooth((p.y-trail+.45)/2.45))
             strip.append(asphalt.vertex(p, y, tone(base, shade)))
         if previous:
             asphalt.bridge(previous, strip)
         previous = strip
+    wear = Random(1931)
     for side in (-1, 1):
         last_strip = last_paint = last_skirt = None
         next_bloom = rng.uniform(.6, 1.9)
@@ -330,22 +357,23 @@ def build_main():
             last_strip = band
             wall = [skirt.vertex(end, h, c) for h, c in (
                 (low, (.025,.03,.034)), (low-.19, (.02,.018,.013)))]
-            line = [paint.vertex(shoulder_point(row, side, -d), row.height+.008+row.crown*.13, WHITE)
-                    for d in (.235+side*.054, .235-side*.054)]
-            if last_paint and dist >= 4 and last_dist >= 4:
-                if row.point(0).y < trail - 2:
-                    paint.bridge(last_paint, line)
+            if last_skirt and dist >= 4 and last_dist >= 4:
+                last_paint = edge_paint(rows[j-1], row, side, trail, wear, last_paint)
                 skirt.bridge(last_skirt, wall)
                 if dist > 5 and last_dist > 5:
                     next_bloom = meadow(rows[j-1], row, side, width, next_bloom)
-            last_paint, last_skirt, last_dist = line, wall, dist
+            else:
+                last_paint = None
+            last_skirt, last_dist = wall, dist
     # Dashes are measured along the road, including the bend into each hill.
     for i in range(plan["startRow"]+4, last-1, 5):
         if samples[i+2]["z"] > trail - 4:
             break
         prev = None
         for row in smooth_sections(samples, i, i+2):
-            pair = [paint.vertex(shoulder_point(row, s, .059-samples[i]["halfWidth"]),
+            # Measure each dash about its own centre even as the lane narrows.
+            normal = (row.edges[1][0] - row.edges[-1][0]).normalized()
+            pair = [paint.vertex(row.point(0) + normal * (.059*s),
                                  row.height+row.crown+.008, AMBER) for s in (-1, 1)]
             if prev:
                 paint.bridge(prev, pair)
