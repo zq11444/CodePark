@@ -96,6 +96,7 @@ export function createAudio() {
   }
 
   function unlock() {
+    if (document.hidden) return;
     if (unlocked) {
       if (ctx.state === 'suspended') ctx.resume().catch(() => {});
       return;
@@ -232,6 +233,12 @@ export function createAudio() {
   // 首次交互解锁（监听自身不阻止默认行为，不与游戏按键冲突）
   window.addEventListener('pointerdown', unlock, { passive: true });
   window.addEventListener('keydown', unlock, { passive: true });
+  // The engine otherwise keeps playing at the last throttle while driving is paused.
+  document.addEventListener('visibilitychange', () => {
+    if (!unlocked) return;
+    const change = document.hidden ? ctx.suspend() : ctx.resume();
+    change.catch(() => {});
+  });
 
   return {
     get ready() { return unlocked; },

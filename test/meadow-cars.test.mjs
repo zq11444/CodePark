@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import { readFileSync } from 'node:fs';
 import * as THREE from '../vendor/three.module.js';
-import { VEHICLES, buildFleetVehicle } from '../src/vehicles.js';
+import { VEHICLES, buildFleetVehicle, buildRedSUVGLTF, buildVehicle } from '../src/vehicles.js';
 
 const hook = registerHooks({
   resolve(id, context, next) {
@@ -53,4 +53,47 @@ for (const spec of VEHICLES.filter(s => s.id !== 'redSUV')) {
 
 test('incomplete vehicle kit allows procedural fallback', () => {
   assert.equal(buildFleetVehicle(new THREE.Group(), VEHICLES[0], THREE), null);
+});
+
+function watchDisposal(root) {
+  const counts = new Map();
+  root.traverse(mesh => {
+    if (!mesh.isMesh) return;
+    for (const resource of [mesh.geometry, mesh.material].flat()) {
+      if (counts.has(resource)) continue;
+      counts.set(resource, 0);
+      resource.addEventListener('dispose', () => counts.set(resource, counts.get(resource) + 1));
+    }
+  });
+  return counts;
+}
+
+test('switching out the red SUV releases cloned materials but keeps template geometry', async () => {
+  const bytes = readFileSync(new URL('../assets/vehicles/car_red_suv.glb', import.meta.url));
+  // Node has no browser image decoder. Keep a shared texture to test its lifetime.
+  const paint = new THREE.Texture();
+  const loader = new GLTFLoader();
+  loader.register(() => ({ name: 'testTexture', loadTexture: async () => paint }));
+  const glb = await loader.parseAsync(Uint8Array.from(bytes).buffer, '');
+  const template = glb.scene.getObjectByName('Car_Root');
+  const shared = watchDisposal(template);
+  const car = buildRedSUVGLTF(template, VEHICLES.find(v => v.id === 'redSUV'));
+  const instance = watchDisposal(car.root);
+  paint.addEventListener('dispose', () => assert.fail('released shared paint'));
+  car.dispose();
+  for (const [resource, count] of instance) {
+    assert.equal(count, resource.isMaterial ? 1 : 0);
+  }
+  for (const count of shared.values()) assert.equal(count, 0);
+});
+
+test('procedural fallback releases its geometry and materials once, excluding later attachments', () => {
+  const car = buildVehicle(VEHICLES[0], THREE);
+  const owned = watchDisposal(car.root);
+  const shadow = new THREE.Mesh();
+  const external = watchDisposal(shadow);
+  car.root.add(shadow);
+  car.dispose();
+  for (const count of owned.values()) assert.equal(count, 1);
+  for (const count of external.values()) assert.equal(count, 0);
 });

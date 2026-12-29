@@ -179,8 +179,24 @@ export function getRedSUVWheelSpinners(pivot) {
     .filter((node) => node && node.parent === pivot);
 }
 
-function buildRedSUVGLTF(spec) {
-  const root = redSUVTemplate.clone(true);
+// Capture only the vehicle's own resources, before main.js attaches contact
+// shadows. GLB instances share geometry and textures with the cached template.
+function vehicleDisposer(root, ownsGeometry = false) {
+  const owned = new Set();
+  root.traverse(mesh => {
+    if (!mesh.isMesh) return;
+    if (ownsGeometry) owned.add(mesh.geometry);
+    const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    for (const material of materials) owned.add(material);
+  });
+  return () => {
+    for (const resource of owned) resource.dispose();
+    owned.clear();
+  };
+}
+
+export function buildRedSUVGLTF(template, spec) {
+  const root = template.clone(true);
   prepareRedSUVMaterials(root);
   const groundLift = Number(root.userData.groundLift) || 0;
   root.position.set(0, groundLift, 0);
@@ -198,7 +214,8 @@ function buildRedSUVGLTF(spec) {
   root.userData.tailMat = tailMat;
   root.userData.headlights = headlights;
   root.userData.taillights = taillights;
-  return { root, bodyGroup, wheels, frontPivots, spinners, taillights, spec, headlights, headMat, tailMat };
+  return { root, bodyGroup, wheels, frontPivots, spinners, taillights, spec, headlights, headMat, tailMat,
+    dispose: vehicleDisposer(root) };
 }
 
 // The Blender kit stores each unique mesh once. Wheel pivots stay outside the
@@ -244,11 +261,11 @@ export function buildFleetVehicle(template, spec, THREE) {
   Object.assign(root.userData, { headMat, tailMat, headlights, taillights });
   return { root, bodyGroup, wheels, frontPivots: wheels.slice(0, 2), spinners,
     headlights, taillights, spec, headMat, tailMat,
-    dispose() { enamel.dispose(); headMat.dispose(); tailMat.dispose(); } };
+    dispose: vehicleDisposer(root) };
 }
 
 export function buildVehicle(spec, THREE) {
-  if (spec.id === 'redSUV' && redSUVTemplate) return buildRedSUVGLTF(spec);
+  if (spec.id === 'redSUV' && redSUVTemplate) return buildRedSUVGLTF(redSUVTemplate, spec);
   if (fleetTemplate && spec.id !== 'redSUV') {
     const model = buildFleetVehicle(fleetTemplate, spec, THREE);
     if (model) return model;
@@ -430,6 +447,6 @@ export function buildVehicle(spec, THREE) {
 
   return {
     root, bodyGroup, wheels, frontPivots, spinners, taillights, spec,
-    headlights, headMat
+    headlights, headMat, dispose: vehicleDisposer(root, true)
   };
 }

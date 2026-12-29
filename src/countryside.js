@@ -4,9 +4,10 @@ import * as THREE from 'three';
 import { GLTFLoader } from '../vendor/examples/jsm/loaders/GLTFLoader.js';
 import { skyWeights, skyClock, stylizeMaterial } from './stylize.js';
 import { paintRiver } from './river.js';
-import { SIGNS, LAKE, lakeRadius, cropAt, VILLAGE } from './regions.js';
+import { LAKE, lakeRadius, cropAt, VILLAGE } from './regions.js';
 import { trailDistance } from './forest-floor.js';
 import { addVillageProps } from './village-props.js';
+import { wayfinding } from './wayfinder.js';
 import { createVillagePlan } from './village-layout.js';
 
 const tau=Math.PI*2;
@@ -514,45 +515,3 @@ export function buildCountryside(ctx,ground,random,sparks,coarse) {
     forestFloorPlants(ctx.scene,ground,random,sparks,coarse),fields(ctx.scene,ground,coarse)];
   return position=>{for (const update of updates) update(position);};
 }
-
-// Face each sign towards approaching traffic on the branch. The layout
-// keeps the driving view free of permanent navigation overlays.
-function wayfinding(ctx,ground) {
-  const signs=[];
-  const post=new THREE.BoxGeometry(.16,2.52,.16);
-  const oak=new THREE.MeshStandardMaterial({color:0x89522e});
-  const panel=new THREE.BoxGeometry(3.88,.94,.15);
-  const face=new THREE.PlaneGeometry(3.72,.82);
-  for(const [x,z,yaw,label] of SIGNS) {
-    const cv=document.createElement('canvas');
-    cv.width=768;cv.height=168;
-    const ink=cv.getContext('2d');
-    ink.fillStyle='#25463c'; ink.fillRect(0,0,768,168);
-    ink.fillStyle='#ffedbb';
-    ink.textAlign='center'; ink.textBaseline='middle';
-    ink.font='bold 82px "Microsoft YaHei",sans-serif';
-    ink.fillText(label,384,84,706);
-    const texture=new THREE.CanvasTexture(cv);
-    texture.colorSpace=THREE.SRGBColorSpace;
-    const group=new THREE.Group();
-    group.name='Wayfinder_'+label;
-    group.position.set(x,ground(x,z),z);
-    group.rotation.y=yaw;
-    const slab=new THREE.Mesh(panel,oak), pillar=new THREE.Mesh(post,oak);
-    slab.position.y=2.07;
-    pillar.position.y=1.23;
-    const type=new THREE.Mesh(face,new THREE.MeshBasicMaterial({map:texture}));
-    type.position.set(0,2.07,.081);
-    group.add(slab,pillar,type);
-    ctx.scene.add(group);
-    ctx.registerStaticPedestal(x,z,.15,'sign');
-    signs.push({group,type});
-  }
-  return p=>{
-    for (const {group,type} of signs) {
-      group.visible=group.position.distanceToSquared(p)<110*110;
-      type.material.color.setScalar(1-.2*skyWeights.y-.5*skyWeights.z);
-    }
-  };
-}
-

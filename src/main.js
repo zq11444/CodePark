@@ -1,4 +1,6 @@
 import { driveStep, wheelSupport, projectMotion } from './driving.js';
+import { startFrameLoop } from './frame-loop.js';
+import { loadWayfinder } from './wayfinder.js';
 import { loadHamlet } from './countryside.js';
 import { createAtlas } from './atlas.js';
 import { createRiverDrive, waterDrag } from './river-drive.js';
@@ -176,12 +178,12 @@ let villageActive=false;
 {
   const assetsReady = Promise.all([
     loadRoadModel(), loadGarageModel(), loadBlogSign(), loadLantern(),
-    loadDecor(), loadHamlet(), preloadMeadow(), preloadOrchard(), loadVehicleAssets()
+    loadDecor(), loadHamlet(), loadWayfinder(), preloadMeadow(), preloadOrchard(), loadVehicleAssets()
   ]);
   await preloadEnvironmentKit();
-  const [roadModel, garageModel, blogSign, lantern, decor, hamlet] = await assetsReady;
+  const [roadModel, garageModel, blogSign, lantern, decor, hamlet, wayfinder] = await assetsReady;
   const worldCtx = {
-    scene, renderer, obstacles, trees, lampPosts, roadModel, garageModel, blogSign, lantern, decor, hamlet, villageLights,
+    scene, renderer, obstacles, trees, lampPosts, roadModel, garageModel, blogSign, lantern, decor, hamlet, wayfinder, villageLights,
     registerStaticPedestal, registerStaticBox, makeContactShadow, makeStaticContactShadow, syncObstacleBox
   };
   updateWildlife = buildEnvironment(worldCtx);
@@ -398,7 +400,7 @@ function switchVehicle(id) {
   const pz = car.position.z;
   const h = heading;
   scene.remove(car);
-  vehicle.dispose?.();
+  vehicle.dispose();
   for (const patch of wheelAO) { car.remove(patch); patch.geometry.dispose(); patch.material.dispose(); }
   if (carAO) { car.remove(carAO); carAO.geometry.dispose(); carAO.material.dispose(); }
 
@@ -2001,7 +2003,6 @@ function resetWorld() {
 // ------------------------------------------------------------
 // 9. 主循环
 // ------------------------------------------------------------
-const clock = new THREE.Clock();
 const forward = new THREE.Vector3();
 
 function updateDriving(dt) {
@@ -2123,12 +2124,8 @@ function updateDriving(dt) {
   });
 }
 
-function animate() {
-  const dt = Math.min(clock.getDelta(), 0.05);
-  if (atlas.open) {
-    requestAnimationFrame(animate);
-    return;
-  }
+function animate(dt) {
+  if (atlas.open) return;
   frameDt = dt;
   updateDriving(dt);
   updateBlocks(dt);
@@ -2165,7 +2162,6 @@ function animate() {
   updateHud(dt);
   renderer.render(scene, camera);
   if (postfx) postfx.end();
-  requestAnimationFrame(animate);
 }
 
 window.addEventListener('resize', () => {
@@ -2180,7 +2176,7 @@ window.addEventListener('resize', () => {
 // 统一落入傍晚品牌预设，再开始主循环。
 applyMood('sunset');
 
-animate();
+startFrameLoop(animate, clearDriveInputs);
 
 requestAnimationFrame(() => {
   document.querySelector('#loading')?.classList.add('is-hidden');
